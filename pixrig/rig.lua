@@ -64,6 +64,7 @@ function Rig:toTable()
     defaultRadius = self.defaultRadius, outline = self.outline, outlineColor = self.outlineColor,
     anims = self.anims, nextAnimId = self.nextAnimId, activeAnim = self.activeAnim,
     iks = self.iks, nextIkId = self.nextIkId, assembly = self.assembly,
+    bindPlus = self.bindPlus,
   })
 end
 
@@ -106,6 +107,7 @@ function Rig.fromTable(t)
       id = a.id, name = a.name or ("Anim " .. tostring(a.id)),
       frames = a.frames or 8, fps = a.fps or 12, interp = a.interp or "linear",
       keys = copy(a.keys or {}),
+      ikKeys = type(a.ikKeys) == "table" and copy(a.ikKeys) or nil, -- 0.9.3: keyed IK bend side
     }
     if a.id > maxAid then maxAid = a.id end
   end
@@ -140,6 +142,9 @@ function Rig.fromTable(t)
       }
     end
   end
+
+  -- Optional since 0.9.1 (Binding+); absent in old projects = classic binding.
+  if type(t.bindPlus) == "table" then r.bindPlus = t.bindPlus end
 
   local maxId = 0
   for _, b in ipairs(t.bones or {}) do
@@ -853,6 +858,42 @@ local function jointRotations(chain, P, pa)
   return rots
 end
 
+-- Keyed IK bend side (0.9.3). anim.ikKeys["<ikId>"]["<frame>"] = { bend = +-1 };
+-- a key holds until the next key. Without keys (or in Rest / Assembly, anim=nil)
+-- the static ik.bend applies, exactly as before.
+function Rig:ikBendAt(anim, ik, frame)
+  local ks = anim and anim.ikKeys and anim.ikKeys[tostring(ik.id)]
+  if ks and frame then
+    local best, bend
+    for f, v in pairs(ks) do
+      local n = tonumber(f)
+      if n and n <= frame and (not best or n > best) then best, bend = n, v.bend end
+    end
+    if best then return (bend and bend < 0) and -1 or 1 end
+  end
+  return (ik.bend and ik.bend < 0) and -1 or 1
+end
+
+function Rig:setIKBendKey(anim, ik, frame, bend)
+  anim.ikKeys = anim.ikKeys or {}
+  local id = tostring(ik.id)
+  anim.ikKeys[id] = anim.ikKeys[id] or {}
+  anim.ikKeys[id][string.format("%d", frame)] = { bend = (bend and bend < 0) and -1 or 1 }
+  self:touch()
+end
+
+function Rig:clearIKBendKey(anim, ik, frame)
+  local ks = anim.ikKeys and anim.ikKeys[tostring(ik.id)]
+  if ks and ks[string.format("%d", frame)] then
+    ks[string.format("%d", frame)] = nil
+    if next(ks) == nil then anim.ikKeys[tostring(ik.id)] = nil end
+    if next(anim.ikKeys) == nil then anim.ikKeys = nil end
+    self:touch()
+    return true
+  end
+  return false
+end
+
 -- Posed copy of every bone (same order as self.bones) at a frame, plus the
 -- transform of each bone by id. Forward kinematics, then the IK constraints in
 -- order: each one bends its chain towards its target bone, blended with the FK
@@ -882,7 +923,7 @@ function Rig:pose(anim, frame, noIK)
   for _, a in ipairs(active) do
     local chain, tb = a.chain, a.target
     local gx, gy = apply(T[tb.id], tb.ax, tb.ay)
-    local P = ikJoints(chain, T, gx, gy, a.ik.bend)
+    local P = ikJoints(chain, T, gx, gy, self:ikBendAt(anim, a.ik, frame))
     if P then
       local pt = (chain[1].parent ~= 0) and T[chain[1].parent] or nil
       local pa = pt and math.atan(pt.s, pt.c) or 0

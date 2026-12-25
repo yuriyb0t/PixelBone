@@ -5,6 +5,7 @@
 -- Nested groups may carry '[bone group N]' to let children keep simple names.
 -- Never edits existing cels. Rebuilds binding from current frame-1 artwork.
 local B = {}
+local Ext = require("pixrig.bind_ext")
 
 local function groupId(name)
   return tonumber((name or ''):match('%[bone group (%d+)%]$'))
@@ -134,16 +135,18 @@ function B.prepare(sprite, rig)
       if b.group==gid then bones[#bones+1]=b; byId[b.id]=b end
     end
     if #bones>0 then
+      local plus=Ext.options(rig) -- nil unless Binding+ is switched on
       local bound={layers={}}
       for _,src in ipairs(group.layers) do
         local one={order={},byBone={},opacity=src.opacity}
         local im,pos=src.image,src.position
+        local assign=(plus and not src.bone) and Ext.assign(im,pos,bones,plus) or nil
         for y=0,im.height-1 do
           for x=0,im.width-1 do
             local color=im:getPixel(x,y)
             if app.pixelColor.rgbaA(color)>0 then
               local wx,wy=x+pos.x,y+pos.y
-              local b=(src.bone and byId[src.bone]) or nearest(wx+0.5,wy+0.5,bones)
+              local b=(src.bone and byId[src.bone]) or (assign and assign[y*im.width+x]) or nearest(wx+0.5,wy+0.5,bones)
               if b then
                 local e=one.byBone[b.id]
                 if not e then
@@ -169,6 +172,17 @@ function B.prepare(sprite, rig)
         -- The single-layer fields are retained for 0.7 code/tests.
         bound.byBone=bound.layers[1].byBone
         bound.order=bound.layers[1].order
+        if plus then
+          local linked={}
+          for _,b in ipairs(bones) do
+            local par=b.parent and byId[b.parent]
+            if par then
+              linked[b.id]=linked[b.id] or {}; linked[par.id]=linked[par.id] or {}
+              linked[b.id][par.id]=true; linked[par.id][b.id]=true
+            end
+          end
+          bound.post=Ext.postOptions(plus,linked)
+        end
         result[gid]=bound
       end
     end
@@ -180,6 +194,7 @@ function B.render(prepared,transforms,w,h)
   local result={}
   for gid,bound in pairs(prepared) do
     local im=Image(w,h)
+    local own=bound.post and {} or nil
     local entries=bound.layers or {bound}
     -- Respect Aseprite source-layer order: the later layer paints on top.
     for _,layer in ipairs(entries) do
@@ -203,12 +218,16 @@ function B.render(prepared,transforms,w,h)
               local sx=math.floor(t.c*dx+t.s*dy)
               local sy=math.floor(-t.s*dx+t.c*dy)
               local color=e.map[(sy+4096)*8192+(sx+4096)]
-              if color then blend(im,x,y,color,layer.opacity) end
+              if color then
+                blend(im,x,y,color,layer.opacity)
+                if own and srcAlpha(color,layer.opacity)>0 then own[y*w+x]=id end
+              end
             end
           end
         end
       end
     end
+    if own then Ext.closeGaps(im,own,w,h,bound.post) end
     result[gid]=im
   end
   return result

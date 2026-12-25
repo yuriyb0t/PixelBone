@@ -73,7 +73,7 @@ end
 Dialog = function(o)
   local d = { data = {}, opts = o, bounds = Rectangle(0, 0, 100, 100) }
   dialogs[#dialogs + 1] = d
-  local kinds = { "button", "check", "number", "entry", "label", "color", "combobox", "canvas", "slider", "separator" }
+  local kinds = { "button", "check", "number", "entry", "label", "color", "combobox", "canvas", "slider", "separator", "file" }
   if os.getenv("NATIVE_TABS") then kinds[#kinds + 1] = "tab" end
   for _, k in ipairs(kinds) do
     d[k] = function(self, opts) addWidget(self, k, opts); return self end
@@ -266,6 +266,19 @@ step("paint sheet creation + refreshed preview",function()
   clickText("Open Paint Sheet in Aseprite")
   assert(app.layer ~= nil,"opened paint sheet but didn't select its layer")
 end)
+step("Binding+ toggle and lock buttons (0.9.1)",function()
+  clickText("Binding+ OFF",0,330)
+  local Store=require("pixrig.store")
+  local saved=Store.load(sprite)
+  assert(saved and saved.bindPlus and saved.bindPlus.enabled==true,"Binding+ not enabled/saved")
+  clickText("Lock geom.",0,330)
+  saved=Store.load(sprite)
+  assert(saved.bindPlus.lock,"lock snapshot not saved")
+  clickText("Unlock geom.",0,330)
+  assert(Store.load(sprite).bindPlus.lock==nil,"unlock failed")
+  clickText("Binding+ ON",0,330)
+  assert(Store.load(sprite).bindPlus.enabled==false,"toggle off failed")
+end)
 step("create an editable accessory bound to the selected bone",function()
   -- Pick a bone from Timeline (the timeline remains visible in every tab).
   click(332,444)
@@ -375,6 +388,16 @@ step("Assembly Rotate/Move with IK constraint keeps timeline",function()
     "Assembly with IK changed animation keyframes")
   clickText("Animate",330)
 end)
+step("Flip bend in Animate writes a key for this frame only (0.9.3)",function()
+  clickText("Bone",0,330)
+  local before=Store.load(sprite).iks[1].bend
+  clickTextScrolled("Flip bend",0,330)
+  local r=Store.load(sprite)
+  local a=r:currentAnim()
+  assert(r.iks[1].bend==before,"static bend must not change in Animate")
+  assert(a.ikKeys and a.ikKeys[tostring(r.iks[1].id)],"bend key was not written")
+  assert(r:ikBendAt(a,r.iks[1],1)==-before,"frame 1 must be flipped")
+end)
 step("delete IK still works",function()
   clickText("Bone",0,330)
   clickTextScrolled("Delete IK",0,330)
@@ -384,6 +407,25 @@ step("undo in the new UI",function()
   clickText("More",0,330)
   clickText("Undo",0,330)
   assert(#Store.load(sprite).iks>0,"Undo did not restore IK")
+end)
+step("Import 3D window opens from the Animation panel (PB-070)",function()
+  local before=#dialogs
+  clickText("Animation",0,330)
+  clickTextScrolled("Import 3D animation (GLB)...",0,330)
+  assert(#dialogs==before+1,"the Import window was not created")
+  local iw=dialogs[#dialogs]
+  assert(iw.shown and iw.opts.title:find("Import",1,true),"Import window title")
+  assert(widgets["pv"] and widgets["pv"].dlg==iw and widgets["pv"].opts.onpaint and widgets["pv"].opts.onmousedown,"import canvas missing")
+  -- a second click must not open another window
+  clickTextScrolled("Import 3D animation (GLB)...",0,330)
+  assert(#dialogs==before+1,"a second Import window was opened")
+  local function forget(d)  -- the mock keeps one global id registry; real dialogs do not
+    for id,w in pairs(widgets) do if w.dlg==d then widgets[id]=nil end end
+  end
+  iw:close(); forget(iw)
+  clickTextScrolled("Import 3D animation (GLB)...",0,330)
+  assert(#dialogs==before+2,"Import window cannot be reopened after closing")
+  dialogs[#dialogs]:close(); forget(dialogs[#dialogs])
 end)
 step("end",function() dlg:close() end)
 print("workspace harness ok: "..steps.." steps; dialogs="..#dialogs.."; warnings="..#warnings)

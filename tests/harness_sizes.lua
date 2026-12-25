@@ -70,7 +70,7 @@ end
 Dialog = function(o)
   local d = { data = {}, opts = o, bounds = Rectangle(0, 0, 100, 100) }
   dialogs[#dialogs + 1] = d
-  local kinds = { "button", "check", "number", "entry", "label", "color", "combobox", "canvas", "slider", "separator" }
+  local kinds = { "button", "check", "number", "entry", "label", "color", "combobox", "canvas", "slider", "separator", "file" }
   if os.getenv("NATIVE_TABS") then kinds[#kinds + 1] = "tab" end
   for _, k in ipairs(kinds) do
     d[k] = function(self, opts) addWidget(self, k, opts); return self end

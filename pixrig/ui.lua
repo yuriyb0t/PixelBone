@@ -4,6 +4,7 @@ local Rig = require("pixrig.rig")
 local Store = require("pixrig.store")
 local View = require("pixrig.view")
 local Skin = require("pixrig.skin")
+local ImportUI = require("pixrig.ui_import")
 local Export = require("pixrig.export")
 local Paint = require("pixrig.paint")
 local Binding = require("pixrig.binding")
@@ -915,6 +916,28 @@ function M.open()
     repaint()
   end
 
+  -- PB-070: floating "PixRig Import" window (3D animation from GLB).
+  local function openImport()
+    if st.importWin then status("The Import window is already open."); return end
+    local ok, err = xpcall(function()
+      st.importWin = ImportUI.open{
+        rig = rig, sprite = sprite, pushUndo = pushUndo, status = status,
+        onImported = function() st.frame = 1; afterEdit() end,
+        onclose = function() st.importWin = nil end,
+      }
+    end, debug.traceback or tostring)
+    if not ok then
+      st.importWin = nil
+      local lines = {}
+      for l in tostring(err):gmatch("[^\r\n]+") do
+        lines[#lines + 1] = l
+        if #lines >= 14 then break end
+      end
+      print(tostring(err))
+      app.alert{ title = "PixelBone error", text = lines }
+    end
+  end
+
   local function doUndo()
     local s = table.remove(st.undo)
     if not s then return end
@@ -1092,6 +1115,19 @@ function M.open()
       st.curIk = ik.id
       if (ik.chain or 2) ~= 2 then
         status("Flip bend only applies to chains of two bones.")
+        return
+      end
+      if st.mode == "pose" and not st.playing and curAnim() then
+        -- Animate: the flip is a key at this frame (holds until the next key)
+        local a = curAnim()
+        local snap = rig:snapshot()
+        local nb = -rig:ikBendAt(a, ik, st.frame)
+        rig:setIKBendKey(a, ik, st.frame, nb)
+        local tk = rig.mirror.enabled and rig:twinIK(ik) or nil
+        if tk then rig:setIKBendKey(a, tk, st.frame, -nb) end
+        pushUndo(snap)
+        afterEdit()
+        status("Bend key at frame " .. st.frame .. " (holds until the next key).")
         return
       end
       ikChange({ bend = -(ik.bend or 1) })
@@ -1452,7 +1488,7 @@ function M.open()
     local width=LEFT_W-22
     rect(ctx,0,0,LEFT_W,UI_H,UI.sidebar)
     txt(ctx,"PIXELBONE",10,6,UI.accent)
-    txt(ctx,"v0.8.2",LEFT_W-61,6,UI.quiet)
+    txt(ctx,"v0.9.8",LEFT_W-61,6,UI.quiet)
     local xx,yy=10,27
     for i,name in ipairs(TABS) do
       local tw=math.max(37,math.min(88,math.floor(#name*7.8)+15))
@@ -1685,7 +1721,7 @@ function M.open()
       section("Paint Sheet")
       label("Edit pixels once; animate every frame.")
       local previewY=y
-      local previewH=math.min(185,math.max(82,math.floor(width*0.68)))
+      local previewH=math.min(110,math.max(70,math.floor(width*0.40)))
       rect(ctx,x,previewY,width,previewH,UI.panel)
       local cell=12
       for py=0,math.floor(previewH/cell) do
@@ -1711,6 +1747,49 @@ function M.open()
         status(found and "Artwork binding and preview refreshed." or "No bound artwork pixels found.")
         repaint()
       end)
+      do
+        local on=rig.bindPlus and rig.bindPlus.enabled~=false
+        local locked=rig.bindPlus and rig.bindPlus.lock
+        pair("Binding+ "..(on and "ON" or "OFF"),function()
+          if rig.bindPlus then rig.bindPlus.enabled = not (rig.bindPlus.enabled~=false)
+          else rig.bindPlus={enabled=true,smooth=true,region=16} end
+          rig:touch(); save(true)
+          local found=refreshArt()
+          status("Binding+ "..((rig.bindPlus.enabled~=false) and "ON" or "OFF")..(found and "; artwork rebound." or "."))
+          repaint()
+        end,locked and "Unlock geom." or "Lock geom.",function()
+          if not rig.bindPlus then rig.bindPlus={enabled=true,smooth=true,region=16} end
+          if rig.bindPlus.lock then rig.bindPlus.lock=nil
+          else rig.bindPlus.lock=require("pixrig.bind_ext").lockGeometry(rig) end
+          rig:touch(); save(true)
+          local found=refreshArt()
+          status(rig.bindPlus.lock and "Binding geometry locked (Rest edits no longer re-assign pixels)." or "Binding geometry unlocked.")
+          repaint()
+        end)
+      end
+      do
+        local bp=rig.bindPlus
+        local gaps=bp and bp.enabled~=false and bp.heal~=false and (tonumber(bp.bridge) or 2)>0
+        pair("Gap fill "..(gaps and "ON" or "OFF"),function()
+          if not rig.bindPlus then rig.bindPlus={enabled=true,smooth=true,region=16} end
+          local o=rig.bindPlus
+          if gaps then o.heal=false; o.bridge=0 else o.enabled=true; o.heal=true; o.bridge=2 end
+          rig:touch(); save(true)
+          refreshArt()
+          status("Gap fill "..((o.heal~=false and (tonumber(o.bridge) or 2)>0) and "ON (needs Binding+)" or "OFF")..".")
+          repaint()
+        end,"Bridge "..(tonumber(rig.bindPlus and rig.bindPlus.bridge) or 2).." px",function()
+          if not rig.bindPlus then rig.bindPlus={enabled=true,smooth=true,region=16} end
+          local o=rig.bindPlus
+          local cur=tonumber(o.bridge) or 2
+          o.bridge=(cur>=4) and 1 or (cur+1)
+          o.heal=o.heal~=false
+          rig:touch(); save(true)
+          refreshArt()
+          status("Joint bridge width: "..o.bridge.." px (parent/child bones only).")
+          repaint()
+        end)
+      end
       btn("Generate new Paint Sheet",createPaint)
       btn("New layer for selected bone...",function()
         local b=rig:get(st.sel)
@@ -1743,6 +1822,7 @@ function M.open()
       end)
       section("Animation clip")
       label("Active: "..curAnim().name)
+      btn("Import 3D animation (GLB)...",openImport)
       pair("< Animation",function() switchAnim(-1) end,
         "Animation >",function() switchAnim(1) end)
       pair("New animation",function()
@@ -1823,7 +1903,9 @@ function M.open()
       local track=bottom-top
       local thumb=math.max(18,math.floor(track*st.panelVisible/st.panelTotal))
       local pos=math.floor((track-thumb)*(scroll/math.max(1,overflow)))
-      rect(ctx,LEFT_W-6,top+pos,3,thumb,UI.accent)
+      rect(ctx,LEFT_W-8,top,5,track,UI.panel)
+      rect(ctx,LEFT_W-8,top+pos,5,thumb,UI.accent)
+      if scroll==0 then txt(ctx,"wheel = scroll",LEFT_W-96,bottom-16,UI.quiet) end
     end
     rect(ctx,LEFT_W,0,1,FOOT_Y,UI.border)
   end
@@ -2033,9 +2115,10 @@ function M.open()
   end
 
   dlg=Dialog{
-    title="PixelBone v0.8.2",
+    title="PixelBone v0.9.8",
     onclose=function()
       if stopPlay then stopPlay() end
+      if st.importWin then local w=st.importWin; st.importWin=nil; pcall(function() w.close() end) end
       save(true)
       if st.listener then pcall(function() sprite.events:off(st.listener) end) end
       if st.siteListener then pcall(function() app.events:off(st.siteListener) end) end

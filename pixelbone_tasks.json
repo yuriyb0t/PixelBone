@@ -3,7 +3,7 @@
   "project": {
     "id": "pixelbone",
     "name": "PixelBone",
-    "description": "PixelBone — самостоятельное Lua-расширение Aseprite для 2D-скелетной пиксельной анимации. Актуальный кандидат на установку v0.8.1: Rest → Assemble → Animate, Bone Inspector, Paint Sheets, Auto Bone Binding, многослойный Artwork, FK/IK с chain 1–8 и Timeline в одном окне. В v0.8.1 исправлены nil T на Move/Rotate с IK, цепочка IK выведена в начало Bone, Classic UI удалён. v0.7.0 подтверждена пользователем; v0.8.0 запускалась с выявленными ошибками; v0.8.1 прошла автотесты, но ждёт проверки в Aseprite 1.3-rc4-dev. Bonebase — референс, исходный код самостоятельный."
+    "description": "PixelBone — самостоятельное Lua-расширение Aseprite для 2D-скелетной пиксельной анимации. Актуальный кандидат на установку v0.8.1: Rest → Assemble → Animate, Bone Inspector, Paint Sheets, Auto Bone Binding, многослойный Artwork, FK/IK с chain 1–8 и Timeline в одном окне. В v0.8.1 исправлены nil T на Move/Rotate с IK, цепочка IK выведена в начало Bone, Classic UI удалён. v0.7.0 подтверждена пользователем; v0.8.0 запускалась с выявленными ошибками; v0.8.1 прошла автотесты, но ждёт проверки в Aseprite 1.3-rc4-dev. Bonebase — референс, исходный код самостоятельный. v0.9.0: импорт 3D-анимации из GLB (PB-070) — написано и проверено тестами/моками, в Aseprite не запускалось. v0.9.1: Binding+ (PB-081) — опциональная улучшенная привязка пикселей, написано и проверено тестами/моками, в Aseprite не запускалось."
   },
   "tasks": [
     {
@@ -1183,23 +1183,28 @@
     {
       "id": "PB-070",
       "title": "Импорт 3D-анимации GLB/glTF/BVH и ретаргет Mixamo",
-      "type": "research",
+      "type": "feature",
       "priority": "low",
-      "status": "proposed",
-      "description": "Долгосрочное направление: импорт движения из 3D и перенос на 2D скелет. Не входит в этап стабилизации Paint/Assembly.",
+      "status": "review",
+      "description": "Импорт 3D-анимации из GLB (типично Mixamo через Blender) и ретаргет на 2D-скелет с выбором ракурса камеры. v0.9.0: GLB → клип → проекция Yaw/Pitch/Roll/Flip/Scale → новая 2D-анимация. BVH, порядок слоёв при развороте, привязка стоп и пакет из 8 направлений — вне рамок 0.9.0.",
       "acceptanceCriteria": [
-        "Определить входные форматы и карту соответствия 3D→2D костей.",
-        "Подготовить независимый тест ретаргета на Humanoid.",
-        "Не менять экспорт и формат старых проектов без миграции."
+        "Определить входные форматы и карту соответствия 3D→2D костей (GLB; Humanoid↔Mixamo).",
+        "Независимый тест ретаргета на Humanoid (tests/test_import.lua).",
+        "Не менять экспорт и формат старых проектов: импорт только добавляет запись в rig.anims."
       ],
       "files": [
-        "pixrig/rig.lua",
-        "pixrig/templates.lua"
+        "pixrig/glb.lua",
+        "pixrig/clip.lua",
+        "pixrig/retarget.lua",
+        "pixrig/ui_import.lua",
+        "pixrig/vmath.lua",
+        "pixrig/ui.lua"
       ],
       "labels": [
         "Roadmap",
         "3D",
-        "Research"
+        "Import",
+        "v0.9.0"
       ],
       "createdBy": "ai",
       "decision": {
@@ -1208,10 +1213,279 @@
         "at": "",
         "note": ""
       },
-      "result": "План на будущий этап, реализации пока нет.",
+      "result": "Реализовано в v0.9.0 (подзадачи PB-070.1–PB-070.4): написано и проверено texlua-тестами и моками (test_import.lua, harness_import.lua, harness_workspace.lua). В Aseprite не запускалось; ручная проверка — PB-070.5. Решение человека не менялось.",
       "createdAt": "2026-11-27T07:15:21.603Z",
-      "updatedAt": "2026-11-27T07:15:21.603Z",
-      "history": []
+      "updatedAt": "2026-11-30T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-090-PB-070-1",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/update",
+          "taskId": "PB-070",
+          "summary": "v0.9.0: GLB-импорт по ТЗ пользователя (этапы M1–M4 одобрены пользователем), статус review. Ждёт ручной проверки в Aseprite (PB-070.5)."
+        },
+        {
+          "id": "EV-090-PB-070-2",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/update",
+          "taskId": "PB-070",
+          "summary": "Подзадачи PB-070.1–PB-070.5 созданы; «done» ставит только пользователь."
+        }
+      ]
+    },
+    {
+      "id": "PB-070.1",
+      "title": "M1: парсер GLB и модель клипа",
+      "type": "feature",
+      "priority": "medium",
+      "status": "review",
+      "description": "pixrig/glb.lua (GLB 2.0: accessors, nodes, skins, animations LINEAR/STEP/CUBICSPLINE), pixrig/clip.lua (ресэмплинг на fps, FK полными матрицами 4x4, нормализация роста, очистка имён mixamorig), pixrig/vmath.lua.",
+      "acceptanceCriteria": [
+        "Отклоняются: не GLB, внешние буферы, >100 МБ, нет анимаций — с понятными сообщениями.",
+        "Масштаб арматуры 0.01/100 поглощается FK.",
+        "Тесты: texlua tests/test_import.lua."
+      ],
+      "files": [
+        "pixrig/glb.lua",
+        "pixrig/clip.lua",
+        "pixrig/vmath.lua",
+        "tests/test_import.lua",
+        "build.py"
+      ],
+      "labels": [
+        "3D",
+        "Import",
+        "v0.9.0"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Написано; test_import.lua (секция M1) проходит на синтетическом GLB. Реальный Mixamo-GLB не прогонялся; в Aseprite не запускалось.",
+      "createdAt": "2026-11-30T12:00:00.000Z",
+      "updatedAt": "2026-11-30T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-090-PB-070.1-1",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-070.1",
+          "summary": "Создано ИИ в рамках PB-070 (v0.9.0)."
+        },
+        {
+          "id": "EV-090-PB-070.1-2",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/update",
+          "taskId": "PB-070.1",
+          "summary": "Написано и проверено texlua-тестами/моками; в Aseprite не запускалось, статус review."
+        }
+      ]
+    },
+    {
+      "id": "PB-070.2",
+      "title": "M2: проекция, ретаргет и автосопоставление",
+      "type": "feature",
+      "priority": "medium",
+      "status": "review",
+      "description": "pixrig/retarget.lua: ортографическая камера Yaw/Pitch/Roll/Flip/Scale, ретаргет Absolute/Relative по формуле Rotate (rot = цель − rest − родитель − assembly), смещение корня из таза, развёртка углов, упрощение ключей, автосопоставление Humanoid↔Mixamo по виду из камеры.",
+      "acceptanceCriteria": [
+        "Позы Rig:pose совпадают с проекцией с точностью 1e-6.",
+        "Нулевой вектор не даёт NaN, Flip инвертирует знак dx и углов.",
+        "Импортированная анимация сериализуется json; старые проекты открываются."
+      ],
+      "files": [
+        "pixrig/retarget.lua",
+        "tests/test_import.lua"
+      ],
+      "labels": [
+        "3D",
+        "Import",
+        "v0.9.0"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Написано; test_import.lua (секция M2) проходит. В Aseprite не запускалось.",
+      "createdAt": "2026-11-30T12:00:00.000Z",
+      "updatedAt": "2026-11-30T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-090-PB-070.2-1",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-070.2",
+          "summary": "Создано ИИ в рамках PB-070 (v0.9.0)."
+        },
+        {
+          "id": "EV-090-PB-070.2-2",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/update",
+          "taskId": "PB-070.2",
+          "summary": "Написано и проверено texlua-тестами/моками; в Aseprite не запускалось, статус review."
+        }
+      ]
+    },
+    {
+      "id": "PB-070.3",
+      "title": "M3: окно PixRig Import с превью",
+      "type": "feature",
+      "priority": "medium",
+      "status": "review",
+      "description": "pixrig/ui_import.lua: файл (Dialog:file), клип, слайдеры Yaw/Pitch/Roll, Flip, Scale, диапазон, fps, режим, окно Mapping, превью 3D-каркас + 2D-риг, Play/Stop, полоса кадров, Import as animation (pushUndo, именование <клип> (yaw N)). Кнопка в панели Animation.",
+      "acceptanceCriteria": [
+        "Временная анимация не попадает в rig.anims до подтверждения.",
+        "Ошибки показываются целиком через app.alert.",
+        "Харнессы: tests/harness_import.lua, harness_workspace.lua, harness_bundle.lua."
+      ],
+      "files": [
+        "pixrig/ui_import.lua",
+        "pixrig/ui.lua",
+        "tests/harness_import.lua",
+        "tests/harness_workspace.lua",
+        "tests/glb_fixture.lua"
+      ],
+      "labels": [
+        "3D",
+        "Import",
+        "v0.9.0"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Написано; harness_import.lua (9 шагов) и harness_workspace.lua проходят на моках. Не проверено в Aseprite: Dialog:slider, Dialog:file, Timer в новом окне, скорость перерисовки.",
+      "createdAt": "2026-11-30T12:00:00.000Z",
+      "updatedAt": "2026-11-30T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-090-PB-070.3-1",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-070.3",
+          "summary": "Создано ИИ в рамках PB-070 (v0.9.0)."
+        },
+        {
+          "id": "EV-090-PB-070.3-2",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/update",
+          "taskId": "PB-070.3",
+          "summary": "Написано и проверено texlua-тестами/моками; в Aseprite не запускалось, статус review."
+        }
+      ]
+    },
+    {
+      "id": "PB-070.4",
+      "title": "M4: интеграция и документация 0.9.0",
+      "type": "feature",
+      "priority": "medium",
+      "status": "review",
+      "description": "Версия 0.9.0 (package.json, заголовок окна, команда меню), RELEASE_0.9.0.md, PROJECT.md, SOURCE_README.txt, задачи PB-070.x.",
+      "acceptanceCriteria": [
+        "Пакет .aseprite-extension собирается только после явного «ок» Юрия.",
+        "Формат sprite.data.pixrig не изменён."
+      ],
+      "files": [
+        "package.json",
+        "entry.lua",
+        "pixrig/ui.lua",
+        "RELEASE_0.9.0.md",
+        "PROJECT.md",
+        "pixelbone_tasks.json"
+      ],
+      "labels": [
+        "3D",
+        "Import",
+        "v0.9.0"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Документация и версии обновлены; пакет не собирался.",
+      "createdAt": "2026-11-30T12:00:00.000Z",
+      "updatedAt": "2026-11-30T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-090-PB-070.4-1",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-070.4",
+          "summary": "Создано ИИ в рамках PB-070 (v0.9.0)."
+        },
+        {
+          "id": "EV-090-PB-070.4-2",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/update",
+          "taskId": "PB-070.4",
+          "summary": "Написано и проверено texlua-тестами/моками; в Aseprite не запускалось, статус review."
+        }
+      ]
+    },
+    {
+      "id": "PB-070.5",
+      "title": "Ручная проверка импорта GLB в Aseprite 1.3-rc4-dev",
+      "type": "task",
+      "priority": "high",
+      "status": "todo",
+      "description": "Нужен реальный Aseprite и желательно реальный Mixamo-GLB из Blender. Чек-лист — в RELEASE_0.9.0.md.",
+      "acceptanceCriteria": [
+        "Окно открывается, GLB читается (с разрешением на чтение файла), клип виден в превью.",
+        "Ракурсы Front / Right profile / Back дают разные 2D-анимации; Import создаёт анимацию, Timeline и экспорт анимации работают.",
+        "Undo убирает импортированную анимацию; окно закрывается вместе с главным.",
+        "Проверены Dialog:slider, Dialog:file и Timer в новом окне."
+      ],
+      "files": [
+        "RELEASE_0.9.0.md"
+      ],
+      "labels": [
+        "3D",
+        "Import",
+        "QA",
+        "v0.9.0"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Не выполнено: ждёт пользователя. «done» ставит только Юрий.",
+      "createdAt": "2026-11-30T12:00:00.000Z",
+      "updatedAt": "2026-11-30T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-090-PB-070.5-1",
+          "at": "2026-11-30T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-070.5",
+          "summary": "Создано ИИ: ручная проверка v0.9.0 в Aseprite."
+        }
+      ]
     },
     {
       "id": "PB-071",
@@ -1975,10 +2249,481 @@
           "summary": "Создано ИИ: покрытие Onion Skin автотестом."
         }
       ]
+    },
+    {
+      "id": "PB-081",
+      "title": "Binding+: улучшенная привязка пикселей (опционально, поверх 0.9.0)",
+      "type": "feature",
+      "priority": "medium",
+      "status": "review",
+      "description": "Новый модуль pixrig/bind_ext.lua + минимальный хук в binding.prepare. Выключено по умолчанию: без rig.bindPlus поведение 0.9.0 не меняется. Включает: расстояние до поверхности капсулы, детерминированные ничьи, целостность мелких одноцветных областей (<=16 px), сглаживание одиночных пикселей, Lock геометрии. Кнопки в Paint: Binding+ toggle, Lock/Unlock.",
+      "acceptanceCriteria": [
+        "Выключенный Binding+ даёт тот же результат, что 0.9.0.",
+        "Формат sprite.data.pixrig: только необязательное поле bindPlus.",
+        "Явные слои [bone N] не затрагиваются."
+      ],
+      "files": [
+        "pixrig/bind_ext.lua",
+        "pixrig/binding.lua",
+        "pixrig/rig.lua",
+        "pixrig/ui.lua",
+        "build.py",
+        "tests/test_bind_ext.lua",
+        "tests/harness_workspace.lua"
+      ],
+      "labels": [
+        "Binding",
+        "Paint",
+        "v0.9.1"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Написано; test_bind_ext.lua и все прежние тесты/харнессы проходят на texlua и моках. В Aseprite не запускалось.",
+      "createdAt": "2026-12-01T12:00:00.000Z",
+      "updatedAt": "2026-12-01T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-091-PB-081-1",
+          "at": "2026-12-01T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-081",
+          "summary": "Создано ИИ (v0.9.1, Binding+)."
+        }
+      ]
+    },
+    {
+      "id": "PB-081.1",
+      "title": "Ручная проверка Binding+ ВКЛ/ВЫКЛ на копии проекта",
+      "type": "task",
+      "priority": "high",
+      "status": "todo",
+      "description": "В Aseprite: вкладка Paint → кнопка Binding+ (toggle). Сравнить предпросмотр и экспорт до/после на реальном персонаже.",
+      "acceptanceCriteria": [
+        "При ВЫКЛ результат совпадает с v0.9.0.",
+        "При ВКЛ граница между плечом и предплечьем/ногой выглядит ровнее, мелкие детали (глаз, пуговица) не разрезаются.",
+        "Скорость предпросмотра приемлема."
+      ],
+      "files": [
+        "pixrig/ui.lua"
+      ],
+      "labels": [
+        "QA",
+        "Binding",
+        "v0.9.1"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Не выполнено: ждёт пользователя.",
+      "createdAt": "2026-12-01T12:00:00.000Z",
+      "updatedAt": "2026-12-01T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-091-PB-081.1-1",
+          "at": "2026-12-01T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-081.1",
+          "summary": "Создано ИИ (v0.9.1, Binding+)."
+        }
+      ]
+    },
+    {
+      "id": "PB-081.2",
+      "title": "Ручная проверка Lock binding geometry (связано с PB-065 и PB-041)",
+      "type": "task",
+      "priority": "high",
+      "status": "todo",
+      "description": "Lock запоминает геометрию костей только для назначения пикселей. Проверить: Lock → сдвинуть кость в Rest → Refresh artwork → сохранить/открыть файл.",
+      "acceptanceCriteria": [
+        "После Lock правка Rest не перепривязывает пиксели.",
+        "Lock сохраняется в файле и снимается кнопкой Unlock.",
+        "Зафиксировать, как ведёт себя положение рисунка после сдвига кости (ограничение: сам трансформ считается от текущего Rest)."
+      ],
+      "files": [
+        "pixrig/bind_ext.lua",
+        "pixrig/ui.lua"
+      ],
+      "labels": [
+        "QA",
+        "Binding",
+        "Regression",
+        "v0.9.1"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Не выполнено: ждёт пользователя.",
+      "createdAt": "2026-12-01T12:00:00.000Z",
+      "updatedAt": "2026-12-01T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-091-PB-081.2-1",
+          "at": "2026-12-01T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-081.2",
+          "summary": "Создано ИИ (v0.9.1, Binding+)."
+        }
+      ]
+    },
+    {
+      "id": "PB-081.3",
+      "title": "Ручная проверка: сохранение/открытие старых проектов после 0.9.1",
+      "type": "task",
+      "priority": "high",
+      "status": "todo",
+      "description": "Открыть копии проектов 0.8.x/0.9.0: рисунок и привязка без изменений, Binding+ по умолчанию выключен.",
+      "acceptanceCriteria": [
+        "Старые проекты открываются без ошибок и без включённого Binding+.",
+        "Undo/Redo не ломает привязку (bindPlus не входит в undo-снимок)."
+      ],
+      "files": [
+        "pixrig/rig.lua",
+        "pixrig/store.lua"
+      ],
+      "labels": [
+        "QA",
+        "Compatibility",
+        "v0.9.1"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Не выполнено: ждёт пользователя.",
+      "createdAt": "2026-12-01T12:00:00.000Z",
+      "updatedAt": "2026-12-01T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-091-PB-081.3-1",
+          "at": "2026-12-01T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-081.3",
+          "summary": "Создано ИИ (v0.9.1, Binding+)."
+        }
+      ]
+    },
+    {
+      "id": "PB-081.4",
+      "title": "Идея: ручная правка привязки (кисть назначения кости) и порог region в UI",
+      "type": "feature",
+      "priority": "medium",
+      "status": "proposed",
+      "description": "Следующий шаг после проверки PB-081.1–.3: выделение пикселей → назначить кость без перерисовки; настройка region/smooth из интерфейса.",
+      "acceptanceCriteria": [
+        "Не менять исходные Paint Sheet слои."
+      ],
+      "files": [
+        "pixrig/bind_ext.lua",
+        "pixrig/ui.lua"
+      ],
+      "labels": [
+        "Binding",
+        "Future",
+        "v0.9.1"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Предложено; не начато.",
+      "createdAt": "2026-12-01T12:00:00.000Z",
+      "updatedAt": "2026-12-01T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-091-PB-081.4-1",
+          "at": "2026-12-01T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-081.4",
+          "summary": "Создано ИИ (v0.9.1, Binding+)."
+        }
+      ]
+    },
+    {
+      "id": "PB-082",
+      "title": "Вкладка Paint не помещалась по высоте (Aseprite 1.3.15.5, 1920x1080)",
+      "type": "bug",
+      "priority": "medium",
+      "status": "review",
+      "description": "Скриншот пользователя 02.12.2026: список кнопок Paint обрезан внизу после добавления кнопок Binding+ (0.9.1). v0.9.2: превью Paint Sheet уменьшено (до 110 px), Binding+ и Lock объединены в одну строку, полоса прокрутки шире (5 px) с подсказкой 'wheel = scroll'. Колесо мыши над левой панелью прокручивает вкладку.",
+      "acceptanceCriteria": [
+        "На 1920x1080 в Aseprite 1.3.15.5 видно больше кнопок Paint без прокрутки.",
+        "Колесо мыши прокручивает вкладку до последней кнопки; полоса прокрутки заметна.",
+        "Проверить остальные вкладки (Rig, Bone, Animation, Onion, Poses, More): всё ли достижимо."
+      ],
+      "files": [
+        "pixrig/ui.lua",
+        "tests/harness_workspace.lua"
+      ],
+      "labels": [
+        "UI",
+        "Layout",
+        "v0.9.2"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Написано; харнессы проходят на моках. В Aseprite не проверено.",
+      "createdAt": "2026-12-02T12:00:00.000Z",
+      "updatedAt": "2026-12-02T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-092-PB-082-1",
+          "at": "2026-12-02T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-082",
+          "summary": "Создано ИИ по скриншоту пользователя (v0.9.2)."
+        }
+      ]
+    },
+    {
+      "id": "PB-083",
+      "title": "Flip bend как ключ: сгиб IK по кадрам, а не на всю анимацию",
+      "type": "bug",
+      "priority": "medium",
+      "status": "review",
+      "description": "Сообщение пользователя 03.12.2026: переворот сустава IK действовал на всю анимацию. v0.9.3: в режиме Animate кнопка Flip bend (Bone > IK controllers) пишет ключ сгиба на текущий кадр (anim.ikKeys[ikId][frame]={bend}), ключ держится до следующего ключа; зеркальная пара получает противоположный знак. В Rest/Assemble и в старых проектах работает прежний статичный bend. Формат: необязательное поле ikKeys у анимации.",
+      "acceptanceCriteria": [
+        "На кадрах до ключа сгиб прежний, с ключа и дальше перевёрнут, до следующего ключа.",
+        "Второй Flip на другом кадре возвращает сгиб назад.",
+        "Экспорт анимации и Onion Skin используют ключевой сгиб.",
+        "Undo/Redo откатывают ключ сгиба; сохранение/открытие файла сохраняет ключи."
+      ],
+      "files": [
+        "pixrig/rig.lua",
+        "pixrig/ui.lua",
+        "tests/test_ik_bend.lua",
+        "tests/harness_workspace.lua"
+      ],
+      "labels": [
+        "IK",
+        "Animation",
+        "Bug",
+        "v0.9.3"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Написано; test_ik_bend.lua и харнесс (19 шагов) проходят на моках. В Aseprite не проверено.",
+      "createdAt": "2026-12-03T12:00:00.000Z",
+      "updatedAt": "2026-12-03T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-093-PB-083-1",
+          "at": "2026-12-03T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-083",
+          "summary": "Создано ИИ (v0.9.3)."
+        }
+      ]
+    },
+    {
+      "id": "PB-083.1",
+      "title": "Ручная проверка ключей сгиба IK в Aseprite",
+      "type": "task",
+      "priority": "high",
+      "status": "todo",
+      "description": "Нога/рука с IK: 8 кадров, на кадре 4 нажать Flip bend, пройти все кадры, экспортировать.",
+      "acceptanceCriteria": [
+        "Кадры 1–3 без изменений, 4–8 с перевёрнутым коленом.",
+        "Зеркальная нога переворачивается в симметричную сторону.",
+        "Undo убирает ключ; файл сохраняется/открывается."
+      ],
+      "files": [
+        "pixrig/ui.lua"
+      ],
+      "labels": [
+        "QA",
+        "IK",
+        "v0.9.3"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Не выполнено: ждёт пользователя.",
+      "createdAt": "2026-12-03T12:00:00.000Z",
+      "updatedAt": "2026-12-03T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-093-PB-083.1-1",
+          "at": "2026-12-03T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-083.1",
+          "summary": "Создано ИИ (v0.9.3)."
+        }
+      ]
+    },
+    {
+      "id": "PB-083.2",
+      "title": "Идея: показать ключи сгиба на Timeline и кнопка удаления ключа сгиба",
+      "type": "feature",
+      "priority": "medium",
+      "status": "proposed",
+      "description": "Сейчас ключ сгиба не виден на Timeline; убрать его можно только повторным Flip на том же кадре. Ключуемое Influence можно сделать тем же механизмом (связано с PB-073).",
+      "acceptanceCriteria": [
+        "Маркер ключа сгиба на Timeline.",
+        "Удаление ключа без повторного переворота."
+      ],
+      "files": [
+        "pixrig/ui.lua",
+        "pixrig/rig.lua"
+      ],
+      "labels": [
+        "IK",
+        "UX",
+        "Future",
+        "v0.9.3"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Предложено; не начато.",
+      "createdAt": "2026-12-03T12:00:00.000Z",
+      "updatedAt": "2026-12-03T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-093-PB-083.2-1",
+          "at": "2026-12-03T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-083.2",
+          "summary": "Создано ИИ (v0.9.3)."
+        }
+      ]
+    },
+    {
+      "id": "PB-082",
+      "title": "Gap fill: закрытие разрывов в суставах и дыр от поворота",
+      "type": "feature",
+      "priority": "high",
+      "status": "review",
+      "description": "Рисунок распадается на пиксели и расходится в суставах (талия, колено, плечи). v0.9.4: при рендере heal (дыры) и bridge (щели между родителем и ребёнком), только при Binding+.",
+      "acceptanceCriteria": [
+        "На GIF с проблемным персонажем нет дыр в рукавах и щелей в талии/колене при сгибе.",
+        "Щель между несвязанными костями (рука рядом с торсом) не заполняется.",
+        "Binding+ выключен — рендер как в 0.9.3.",
+        "Paint Sheet и ключи не изменены."
+      ],
+      "files": [
+        "pixrig/bind_ext.lua",
+        "pixrig/binding.lua",
+        "pixrig/ui.lua",
+        "tests/test_gap_close.lua"
+      ],
+      "labels": [
+        "Binding",
+        "Paint",
+        "v0.9.4"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Написано, texlua-тесты и харнессы проходят; в Aseprite не запускалось.",
+      "createdAt": "2026-12-03T12:00:00.000Z",
+      "updatedAt": "2026-12-03T12:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-094-PB-082-1",
+          "at": "2026-12-03T12:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-082",
+          "summary": "Создано ИИ по запросу пользователя после просмотра GIF."
+        }
+      ]
+    },
+    {
+      "id": "PB-083",
+      "title": "Окно импорта 3D: размер как у главного окна (холст)",
+      "type": "feature",
+      "priority": "high",
+      "status": "review",
+      "description": "Окно PixRig Import из нативных виджетов было выше экрана (кнопка выбора файла не видна). v0.9.5: одно окно-холст с размером главного окна, прокрутка слева, превью справа, кнопки внизу.",
+      "acceptanceCriteria": [
+        "Окно целиком видно на экране, кнопки Choose GLB file / Import as animation доступны.",
+        "Ползунки Yaw/Pitch/Roll, Flip, Scale, диапазон, Auto-map, Mapping работают.",
+        "Выбор файла через диалог Load загружает клип; Import добавляет анимацию; Undo убирает её."
+      ],
+      "files": [
+        "pixrig/ui_import.lua",
+        "tests/harness_import.lua"
+      ],
+      "labels": [
+        "3D",
+        "Import",
+        "UI",
+        "v0.9.5"
+      ],
+      "createdBy": "ai",
+      "decision": {
+        "state": "pending",
+        "by": "",
+        "at": "",
+        "note": ""
+      },
+      "result": "Написано, харнесс импорта (11 шагов) и все тесты проходят; в Aseprite не запускалось.",
+      "createdAt": "2026-12-04T09:00:00.000Z",
+      "updatedAt": "2026-12-04T09:00:00.000Z",
+      "history": [
+        {
+          "id": "EV-095-PB-083-1",
+          "at": "2026-12-04T09:00:00.000Z",
+          "actor": "ai",
+          "type": "task/create",
+          "taskId": "PB-083",
+          "summary": "Создано ИИ по скриншоту пользователя: окно импорта не помещалось на экране."
+        }
+      ]
     }
   ],
   "handoff": {
-    "summary": "27.11.2026: v0.8.1 подтверждена пользователем в Aseprite (Move/Rotate на IK без ошибок, длина IK найдена, старые проекты открываются). Выпущена v0.8.2: Onion Skin (PB-072) — вкладка Onion, призраки соседних кадров, опция Ghost artwork. v0.8.2 проверена только синтаксисом, в Aseprite не запускалась.",
+    "summary": "03.12.2026: v0.9.3 — ключи сгиба IK (PB-083, review). 02.12.2026: v0.9.2 — компактная вкладка Paint (PB-082, review). 01.12.2026: v0.9.1 — Binding+ (PB-081, review): опциональная привязка по поверхности капсулы, целостность мелких областей, сглаживание, Lock геометрии; по умолчанию выключено. Тесты/моки проходят, в Aseprite не запускалось. 30.11.2026: выпущена v0.9.0 — импорт 3D-анимации из GLB (PB-070.1–PB-070.4, review): парсер GLB, ресэмплинг и FK, камера Yaw/Pitch/Roll/Flip/Scale, ретаргет Absolute/Relative, автосопоставление, окно PixRig Import с превью. Проверено texlua-тестами и моками (test_import.lua, harness_import.lua, harness_workspace.lua); в Aseprite не запускалось. Пакет не собирался: только по явному «ок» Юрия. Предыдущая сводка: v0.8.2 (Onion Skin, PB-072, review).",
     "completed": [
       "v0.3.1: капсулы и экспорт в слои, подтверждены пользователем.",
       "v0.4.0: редактируемые Paint Sheets, подтверждены пользователем.",
@@ -1988,9 +2733,15 @@
       "v0.8.1: удалены Classic UI и временный paint.lua.tmp; движковые модули и формат sprite.data.pixrig не изменены.",
       "v0.8.1: регрессионные Lua/mocks тесты, в т.ч. реальные перетаскивания Rotate/Move на IK костях и компактный IK chain UI, пройдены.",
       "v0.8.1: пользователь подтвердил в Aseprite исправление nil T, работу IK и открытие старых проектов (PB-064, PB-074, USR-8YRP1LQD, USR-SR6WL6AH, USR-X3CTMY0V).",
-      "v0.8.2: Onion Skin по ТЗ пользователя (PB-072), статус review."
+      "v0.8.2: Onion Skin по ТЗ пользователя (PB-072), статус review.",
+      "v0.9.0: импорт GLB (PB-070.1–PB-070.4), статус review; тесты логики и моки проходят, в Aseprite не запускалось.",
+      "v0.9.1: Binding+ (PB-081) поверх 0.9.0, статус review."
     ],
     "next": [
+      "PB-083.1: проверить ключи сгиба IK (Flip bend в Animate) в Aseprite.",
+      "PB-082: проверить на 1920x1080 / Aseprite 1.3.15.5, что Paint и остальные вкладки помещаются или прокручиваются.",
+      "PB-081.1–PB-081.3: проверить Binding+, Lock и старые проекты в Aseprite на копии.",
+      "PB-070.5: собрать пакет 0.9.0 (после «ок» Юрия) и проверить импорт GLB в Aseprite, желательно на реальном Mixamo-GLB из Blender.",
       "PB-072: установить v0.8.2 и проверить Onion Skin (призраки красные/зелёные, Back/Forward 0–8, Ghost artwork, скорость).",
       "PB-059: сценарий Paint Sheet → Assemble → Animate → правка шляпы.",
       "PB-043 / PB-062: события изменения Artwork и Undo/Redo в реальном Aseprite.",
@@ -1999,15 +2750,16 @@
       "PB-080: автотест Onion Skin при наличии Lua."
     ],
     "blockers": [
-      "v0.8.2 не запускалась в Aseprite, у ассистента нет Lua-интерпретатора — только texluac -p.",
+      "v0.8.2 и v0.9.0 не запускались в Aseprite. В среде ассистента есть texlua (Lua 5.3): запускаются тесты логики и моки, но не Aseprite.",
       "Проверка Live Artwork, Undo/Redo и экспорта требует реального Aseprite.",
       "IK на Disconnected скелете (PB-063) и изменение Rest после покраски (PB-065) — известные ограничения.",
-      "При IK influence 100% обычное FK-вращение цепочки перекрывается IK."
+      "При IK influence 100% обычное FK-вращение цепочки перекрывается IK.",
+      "v0.9.0 не проверено в Aseprite: Dialog:slider, Dialog:file, Timer в окне импорта; реальный Mixamo-GLB из Blender не прогонялся."
     ],
     "notes": "После установки v0.8.1 проверить на копии проекта Aseprite 1.3-rc4-dev (Windows). Старый Classic UI удалён по пользовательской задаче USR-TTMQNOGB; прежние пакеты v0.8.0 существуют отдельно. Не переписывать работающий движок. Никакие рисунки/слои/проекты не удалять. Задачи из загруженной 27.11.2026 доски, включая четыре USR-*, все оригинальные ID и события сохранены. Статус review = код исправлен и проверен автоматически, но нужен реальный Aseprite; done = выполненная сборка/автотест либо ранее подтверждённая пользователем функция. Формат sprite.data.pixrig version=2, поле assembly необязательно. Инструкции и ограничения в RELEASE_0.8.1.md. Обновлено ассистентом 27.11.2026: закрыты задачи по подтверждению пользователя; решения человека не изменялись, кроме USR-X3CTMY0V (пользователь попросил отметить выполненным).",
     "lastRun": "2026-11-27T10:00:00.000Z",
     "ikDiagnosis": "Разобрано: IK-цепочка считается от кончика и молча обрывается на разъединённой кости или точке ветвления (таз/грудь), поэтому chain=3 на двухзвенной ноге не гнул бедро/тянул тело. addController теперь ставит контроллер в текущую позу (Animate) или Assembly, а не в rest, и не дёргает стопу. UI показывает 'requested/used' и причину обрыва; сообщение IK-инструмента подсказывает использовать Move для тела. Тесты: добавлены два кейса, все тесты проходят.",
-    "updatedAt": "2026-11-28T07:53:18Z"
+    "updatedAt": "2026-12-01T12:00:00.000Z"
   },
   "activity": [
     {
@@ -2425,11 +3177,115 @@
       "type": "task/create",
       "taskId": "PB-080",
       "summary": "Создано ИИ: покрытие Onion Skin автотестом."
+    },
+    {
+      "id": "EV-090-PB-070-1",
+      "at": "2026-11-30T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/update",
+      "taskId": "PB-070",
+      "summary": "v0.9.0: GLB-импорт (M1–M4) написан, тесты и моки проходят, статус review; в Aseprite не запускалось."
+    },
+    {
+      "id": "EV-090-PB-070.5-2",
+      "at": "2026-11-30T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-070.5",
+      "summary": "Создано ИИ: ручная проверка импорта GLB в Aseprite."
+    },
+    {
+      "id": "EV-091-PB-081-1",
+      "at": "2026-12-01T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-081",
+      "summary": "Создано ИИ (v0.9.1, Binding+)."
+    },
+    {
+      "id": "EV-091-PB-081.1-1",
+      "at": "2026-12-01T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-081.1",
+      "summary": "Создано ИИ (v0.9.1, Binding+)."
+    },
+    {
+      "id": "EV-091-PB-081.2-1",
+      "at": "2026-12-01T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-081.2",
+      "summary": "Создано ИИ (v0.9.1, Binding+)."
+    },
+    {
+      "id": "EV-091-PB-081.3-1",
+      "at": "2026-12-01T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-081.3",
+      "summary": "Создано ИИ (v0.9.1, Binding+)."
+    },
+    {
+      "id": "EV-091-PB-081.4-1",
+      "at": "2026-12-01T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-081.4",
+      "summary": "Создано ИИ (v0.9.1, Binding+)."
+    },
+    {
+      "id": "EV-092-PB-082-1",
+      "at": "2026-12-02T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-082",
+      "summary": "Создано ИИ по скриншоту пользователя (v0.9.2)."
+    },
+    {
+      "id": "EV-093-PB-083-1",
+      "at": "2026-12-03T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-083",
+      "summary": "Создано ИИ (v0.9.3)."
+    },
+    {
+      "id": "EV-093-PB-083.1-1",
+      "at": "2026-12-03T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-083.1",
+      "summary": "Создано ИИ (v0.9.3)."
+    },
+    {
+      "id": "EV-093-PB-083.2-1",
+      "at": "2026-12-03T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-083.2",
+      "summary": "Создано ИИ (v0.9.3)."
+    },
+    {
+      "id": "EV-094-PB-082-1",
+      "at": "2026-12-03T12:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-082",
+      "summary": "Создано ИИ по запросу пользователя после просмотра GIF."
+    },
+    {
+      "id": "EV-095-PB-083-1",
+      "at": "2026-12-04T09:00:00.000Z",
+      "actor": "ai",
+      "type": "task/create",
+      "taskId": "PB-083",
+      "summary": "Создано ИИ по скриншоту пользователя: окно импорта не помещалось на экране."
     }
   ],
   "meta": {
-    "revision": 30,
-    "updatedAt": "2026-11-28T07:53:18Z",
+    "revision": 36,
+    "updatedAt": "2026-12-04T09:00:00Z",
     "updatedBy": "ai"
   }
 }
