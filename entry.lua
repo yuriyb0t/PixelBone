@@ -16,7 +16,7 @@ end
 
 function init(plugin)
   plugin:newCommand{
-    id="PixelBoneOpen", title="PixelBone 0.9.8...", group="file_scripts",
+    id="PixelBoneOpen", title="PixelBone 0.9.9...", group="file_scripts",
     onenabled=function() return app.sprite ~= nil end,
     onclick=function() runWindow("pixrig.ui") end,
   }

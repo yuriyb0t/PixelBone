@@ -168,6 +168,2101 @@ return M
 
 end
 
+__loaders["pixrig.vmath"] = function(require)
+-- Small 3D math helpers for the GLB import (PB-070). Pure Lua, no Aseprite API.
+--
+-- Quaternions are { x, y, z, w } (glTF order). 4x4 matrices are flat arrays of
+-- 16 numbers in COLUMN-MAJOR order (glTF order): element (row r, column c),
+-- both 0-based, lives at m[c * 4 + r + 1]; translation is m[13], m[14], m[15].
+
+local V = {}
+
+local sqrt, sin, cos, acos = math.sqrt, math.sin, math.cos, math.acos
+
+function V.quatNormalize(q)
+  local x, y, z, w = q[1], q[2], q[3], q[4]
+  local l = sqrt(x * x + y * y + z * z + w * w)
+  if l < 1e-12 then return { 0, 0, 0, 1 } end
+  return { x / l, y / l, z / l, w / l }
+end
+
+-- Spherical interpolation along the shortest arc; result is normalised.
+function V.quatSlerp(a, b, t)
+  local ax, ay, az, aw = a[1], a[2], a[3], a[4]
+  local bx, by, bz, bw = b[1], b[2], b[3], b[4]
+  local d = ax * bx + ay * by + az * bz + aw * bw
+  if d < 0 then
+    d = -d
+    bx, by, bz, bw = -bx, -by, -bz, -bw
+  end
+  local k0, k1
+  if d > 0.9995 then
+    k0, k1 = 1 - t, t                       -- nearly equal: normalised lerp
+  else
+    if d > 1 then d = 1 end
+    local th = acos(d)
+    local s = sin(th)
+    k0, k1 = sin((1 - t) * th) / s, sin(t * th) / s
+  end
+  return V.quatNormalize({ ax * k0 + bx * k1, ay * k0 + by * k1, az * k0 + bz * k1, aw * k0 + bw * k1 })
+end
+
+function V.mat4Identity()
+  return { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }
+end
+
+-- a * b (apply b first, then a)
+function V.mat4Mul(a, b)
+  local o = {}
+  for c = 0, 3 do
+    local b1, b2, b3, b4 = b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3], b[c * 4 + 4]
+    for r = 1, 4 do
+      o[c * 4 + r] = a[r] * b1 + a[4 + r] * b2 + a[8 + r] * b3 + a[12 + r] * b4
+    end
+  end
+  return o
+end
+
+-- M = T * R * S
+function V.mat4FromTRS(t, q, s)
+  local x, y, z, w = q[1], q[2], q[3], q[4]
+  local r00, r01, r02 = 1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)
+  local r10, r11, r12 = 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)
+  local r20, r21, r22 = 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)
+  local sx, sy, sz = s[1], s[2], s[3]
+  return {
+    r00 * sx, r10 * sx, r20 * sx, 0,
+    r01 * sy, r11 * sy, r21 * sy, 0,
+    r02 * sz, r12 * sz, r22 * sz, 0,
+    t[1], t[2], t[3], 1,
+  }
+end
+
+-- Splits a matrix into translation, rotation (quaternion) and scale.
+-- Shear is ignored; a negative determinant is folded into the X scale.
+function V.mat4Decompose(m)
+  local sx = sqrt(m[1] * m[1] + m[2] * m[2] + m[3] * m[3])
+  local sy = sqrt(m[5] * m[5] + m[6] * m[6] + m[7] * m[7])
+  local sz = sqrt(m[9] * m[9] + m[10] * m[10] + m[11] * m[11])
+  local det = m[1] * (m[6] * m[11] - m[10] * m[7])
+    - m[5] * (m[2] * m[11] - m[10] * m[3])
+    + m[9] * (m[2] * m[7] - m[6] * m[3])
+  if det < 0 then sx = -sx end
+  local ix = (sx ~= 0) and 1 / sx or 1
+  local iy = (sy ~= 0) and 1 / sy or 1
+  local iz = (sz ~= 0) and 1 / sz or 1
+  local r00, r10, r20 = m[1] * ix, m[2] * ix, m[3] * ix
+  local r01, r11, r21 = m[5] * iy, m[6] * iy, m[7] * iy
+  local r02, r12, r22 = m[9] * iz, m[10] * iz, m[11] * iz
+  local x, y, z, w
+  local tr = r00 + r11 + r22
+  if tr > 0 then
+    local s = sqrt(tr + 1) * 2
+    w = s / 4; x = (r21 - r12) / s; y = (r02 - r20) / s; z = (r10 - r01) / s
+  elseif r00 > r11 and r00 > r22 then
+    local s = sqrt(1 + r00 - r11 - r22) * 2
+    w = (r21 - r12) / s; x = s / 4; y = (r01 + r10) / s; z = (r02 + r20) / s
+  elseif r11 > r22 then
+    local s = sqrt(1 + r11 - r00 - r22) * 2
+    w = (r02 - r20) / s; x = (r01 + r10) / s; y = s / 4; z = (r12 + r21) / s
+  else
+    local s = sqrt(1 + r22 - r00 - r11) * 2
+    w = (r10 - r01) / s; x = (r02 + r20) / s; y = (r12 + r21) / s; z = s / 4
+  end
+  return { m[13], m[14], m[15] }, V.quatNormalize({ x, y, z, w }), { sx, sy, sz }
+end
+
+-- Transform a point (w = 1).
+function V.mat4Point(m, x, y, z)
+  return m[1] * x + m[5] * y + m[9] * z + m[13],
+         m[2] * x + m[6] * y + m[10] * z + m[14],
+         m[3] * x + m[7] * y + m[11] * z + m[15]
+end
+
+return V
+
+end
+
+__loaders["pixrig.glb"] = function(require)
+-- GLB (binary glTF 2.0) reader for the 3D animation import (PB-070).
+-- Pure Lua: takes the file CONTENT as a string; reading the file itself
+-- (io.open "rb") is the UI layer's job.
+--
+-- Not supported (rejected with a clear message): non-GLB input, buffers with a
+-- uri (external .bin or data: URIs), files over 100 MB, files without skeletal
+-- animation, sparse accessors, meshopt-compressed buffer views.
+--
+-- Index convention: glTF indices are 0-based, but everything this module
+-- RETURNS uses 1-based Lua indices (node 1 = glTF node 0). doc.json is the raw
+-- decoded JSON, so raw glTF indices must be shifted by one when used there.
+
+local json = require("pixrig.json")
+local V = require("pixrig.vmath")
+
+local G = {}
+G.MAX_BYTES = 100 * 1024 * 1024
+
+local MAGIC, CHUNK_JSON, CHUNK_BIN = 0x46546C67, 0x4E4F534A, 0x004E4942
+
+-- componentType -> { unpack format, byte size, normalisation divisor, signed }
+local COMP = {
+  [5120] = { "b", 1, 127, true },
+  [5121] = { "B", 1, 255, false },
+  [5122] = { "i2", 2, 32767, true },
+  [5123] = { "I2", 2, 65535, false },
+  [5125] = { "I4", 4, nil, false },
+  [5126] = { "f", 4, nil, true },
+}
+local NCOMP = { SCALAR = 1, VEC2 = 2, VEC3 = 3, VEC4 = 4, MAT2 = 4, MAT3 = 9, MAT4 = 16 }
+local PATH_COMPONENTS = { translation = 3, rotation = 4, scale = 3 }
+local INTERP = { LINEAR = true, STEP = true, CUBICSPLINE = true }
+
+-- Parsing ------------------------------------------------------------------
+
+-- opts.allowNoAnimations: accept files without animation (default: reject).
+-- Returns doc, or nil, message.
+function G.parse(data, opts)
+  opts = opts or {}
+  if type(data) ~= "string" then return nil, "No file data." end
+  if #data > G.MAX_BYTES then
+    return nil, "The file is larger than 100 MB; refusing to load it."
+  end
+  if #data < 12 then return nil, "Not a GLB file (the file is too short)." end
+
+  local magic, version, length = string.unpack("<I4I4I4", data)
+  if magic ~= MAGIC then
+    return nil, "Not a GLB file (no 'glTF' header). Export a binary .glb; .gltf files with a separate .bin are not supported."
+  end
+  if version ~= 2 then
+    return nil, "Unsupported glTF container version " .. tostring(version) .. " (only version 2)."
+  end
+  if length > #data then return nil, "The GLB file is truncated." end
+
+  local pos, jsonStr, binStart, binLength = 13, nil, nil, nil
+  while pos + 7 <= length do
+    local clen, ctype = string.unpack("<I4I4", data, pos)
+    local s = pos + 8
+    local e = s + clen - 1
+    if e > length then return nil, "Corrupted GLB: a chunk runs past the end of the file." end
+    if ctype == CHUNK_JSON and not jsonStr then
+      jsonStr = data:sub(s, e)
+    elseif ctype == CHUNK_BIN and not binStart then
+      binStart, binLength = s, clen
+    end
+    pos = e + 1
+  end
+  if not jsonStr then return nil, "Corrupted GLB: no JSON chunk." end
+
+  local ok, js = pcall(json.decode, jsonStr)
+  if not ok or type(js) ~= "table" then
+    return nil, "Corrupted GLB: the JSON chunk cannot be read."
+  end
+  local ver = js.asset and js.asset.version
+  if type(ver) == "string" and ver:sub(1, 1) ~= "2" then
+    return nil, "Unsupported glTF version " .. ver .. " (only 2.x)."
+  end
+
+  for i, b in ipairs(js.buffers or {}) do
+    if b.uri ~= nil then
+      return nil, "This file uses external or embedded-URI buffers (buffer " .. (i - 1)
+        .. "). Export a single self-contained .glb."
+    end
+  end
+
+  local doc = { json = js, data = data, binStart = binStart, binLength = binLength, cache = {} }
+  doc.animations = G.animationInfo(doc)
+  if #doc.animations == 0 and not opts.allowNoAnimations then
+    return nil, "This file contains no skeletal animation (no translation/rotation/scale channels)."
+  end
+  return doc
+end
+
+-- Accessors ----------------------------------------------------------------
+
+-- Returns { count, ncomp, data } where data is a flat 1-based array of
+-- count * ncomp numbers (element i, component k at data[(i-1)*ncomp + k]),
+-- or nil, message. Normalised integer types are converted to floats.
+function G.readAccessor(doc, idx)
+  if doc.cache[idx] then return doc.cache[idx] end
+  local js = doc.json
+  local acc = js.accessors and js.accessors[idx + 1]
+  if not acc then return nil, "Accessor " .. tostring(idx) .. " does not exist." end
+  local comp, nc = COMP[acc.componentType], NCOMP[acc.type]
+  if not comp or not nc then
+    return nil, "Accessor " .. idx .. " has an unsupported type."
+  end
+  if acc.sparse then return nil, "Sparse accessors are not supported." end
+
+  local count = acc.count or 0
+  local out = {}
+  if acc.bufferView == nil then
+    for i = 1, count * nc do out[i] = 0 end
+  else
+    local bv = js.bufferViews and js.bufferViews[acc.bufferView + 1]
+    if not bv then return nil, "Accessor " .. idx .. ": buffer view not found." end
+    if bv.extensions and bv.extensions.EXT_meshopt_compression then
+      return nil, "Compressed (meshopt) animation data is not supported. Export without compression."
+    end
+    if (bv.buffer or 0) ~= 0 then
+      return nil, "Accessor " .. idx .. " reads from a buffer other than the embedded one."
+    end
+    if not doc.binStart then return nil, "The GLB has no BIN chunk." end
+
+    local csize = comp[2]
+    local elem = csize * nc
+    local stride = bv.byteStride or elem
+    if stride < elem then return nil, "Accessor " .. idx .. ": invalid byteStride." end
+    local base = (bv.byteOffset or 0) + (acc.byteOffset or 0)
+    local last = base + ((count > 0) and ((count - 1) * stride + elem) or 0)
+    if base < 0 or last > doc.binLength then
+      return nil, "Accessor " .. idx .. " reads past the end of the BIN chunk."
+    end
+
+    local fmt = "<" .. comp[1]
+    local div = (acc.normalized and comp[3]) or nil
+    local signed = comp[4]
+    local unpack, data = string.unpack, doc.data
+    local p0 = doc.binStart + base
+    local n = 0
+    for i = 0, count - 1 do
+      local p = p0 + i * stride
+      for k = 0, nc - 1 do
+        local v = unpack(fmt, data, p + k * csize)
+        if div then
+          v = v / div
+          if signed and v < -1 then v = -1 end
+        end
+        n = n + 1
+        out[n] = v
+      end
+    end
+  end
+  local res = { count = count, ncomp = nc, data = out }
+  doc.cache[idx] = res
+  return res
+end
+
+-- Nodes and skins ----------------------------------------------------------
+
+-- Returns the node list (1-based) or nil, message. Each node:
+-- { index, name, parent (index|nil), children = {indices}, t = {x,y,z},
+--   r = {x,y,z,w}, s = {x,y,z}, skin (index|nil) }.
+-- Matrix nodes are decomposed into t/r/s.
+function G.nodes(doc)
+  if doc.nodeList then return doc.nodeList end
+  local raw = doc.json.nodes or {}
+  local list = {}
+  for i, n in ipairs(raw) do
+    local node = {
+      index = i, name = n.name or ("node" .. (i - 1)), children = {},
+      skin = (n.skin ~= nil) and (n.skin + 1) or nil,
+    }
+    if type(n.matrix) == "table" and #n.matrix == 16 then
+      node.t, node.r, node.s = V.mat4Decompose(n.matrix)
+    else
+      local t, r, s = n.translation, n.rotation, n.scale
+      node.t = (t and #t >= 3) and { t[1], t[2], t[3] } or { 0, 0, 0 }
+      node.r = (r and #r >= 4) and V.quatNormalize(r) or { 0, 0, 0, 1 }
+      node.s = (s and #s >= 3) and { s[1], s[2], s[3] } or { 1, 1, 1 }
+    end
+    list[i] = node
+  end
+  for i, n in ipairs(raw) do
+    for _, c in ipairs(n.children or {}) do
+      local ch = list[c + 1]
+      if not ch then return nil, "Node " .. (i - 1) .. " refers to a missing child." end
+      if ch.parent then return nil, "Node " .. c .. " has more than one parent." end
+      ch.parent = i
+      list[i].children[#list[i].children + 1] = c + 1
+    end
+  end
+  for i = 1, #list do
+    local cur, guard = list[i], 0
+    while cur.parent do
+      guard = guard + 1
+      if guard > #list then return nil, "The node hierarchy contains a loop." end
+      cur = list[cur.parent]
+    end
+  end
+  doc.nodeList = list
+  return list
+end
+
+-- Skins as { name, joints = {node indices} }.
+function G.skins(doc)
+  local out = {}
+  for i, s in ipairs(doc.json.skins or {}) do
+    local joints = {}
+    for _, j in ipairs(s.joints or {}) do joints[#joints + 1] = j + 1 end
+    out[i] = { index = i, name = s.name or ("Skin " .. i), joints = joints }
+  end
+  return out
+end
+
+-- The skin with the most joints (nil when the file has none).
+function G.mainSkin(doc)
+  local best
+  for _, s in ipairs(G.skins(doc)) do
+    if #s.joints > 0 and (not best or #s.joints > #best.joints) then best = s end
+  end
+  return best
+end
+
+-- Animations ---------------------------------------------------------------
+
+local function usableChannel(a, ch)
+  local tgt = ch.target
+  if type(tgt) ~= "table" or tgt.node == nil or not PATH_COMPONENTS[tgt.path] then return nil end
+  local smp = a.samplers and a.samplers[(ch.sampler or -1) + 1]
+  return smp, tgt
+end
+
+-- Summary of every animation that moves nodes:
+-- { index (1-based), name, channels (count), duration (seconds), tmin }.
+function G.animationInfo(doc)
+  local list = {}
+  for ai, a in ipairs(doc.json.animations or {}) do
+    local tmin, tmax, nch = math.huge, -math.huge, 0
+    for _, ch in ipairs(a.channels or {}) do
+      local smp = usableChannel(a, ch)
+      if smp and smp.input ~= nil then
+        nch = nch + 1
+        local acc = doc.json.accessors and doc.json.accessors[smp.input + 1]
+        local lo, hi
+        if acc and type(acc.min) == "table" and type(acc.max) == "table" and acc.min[1] and acc.max[1] then
+          lo, hi = acc.min[1], acc.max[1]
+        else
+          local t = G.readAccessor(doc, smp.input)
+          if t and t.count > 0 then lo, hi = t.data[1], t.data[t.count] end
+        end
+        if lo then
+          if lo < tmin then tmin = lo end
+          if hi > tmax then tmax = hi end
+        end
+      end
+    end
+    if nch > 0 then
+      local nm = a.name
+      if type(nm) ~= "string" or nm == "" then nm = "Animation " .. ai end
+      local ok = tmax >= tmin
+      list[#list + 1] = {
+        index = ai, name = nm, channels = nch,
+        tmin = ok and tmin or 0, duration = ok and (tmax - tmin) or 0,
+      }
+    end
+  end
+  return list
+end
+
+-- Reads one animation completely. Returns
+-- { name, tmin, tmax, channels = { {node, path, interp, times, values, nc} } }
+-- or nil, message. For CUBICSPLINE, values hold (in-tangent, value,
+-- out-tangent) triples per key, exactly as stored in the file.
+function G.loadAnimation(doc, animIndex)
+  local a = doc.json.animations and doc.json.animations[animIndex]
+  if not a then return nil, "Animation " .. tostring(animIndex) .. " does not exist." end
+  local nodes, nerr = G.nodes(doc)
+  if not nodes then return nil, nerr end
+
+  local out = { name = a.name, tmin = math.huge, tmax = -math.huge, channels = {} }
+  if type(out.name) ~= "string" or out.name == "" then out.name = "Animation " .. animIndex end
+
+  for ci, ch in ipairs(a.channels or {}) do
+    local smp, tgt = usableChannel(a, ch)
+    if smp and smp.input ~= nil and smp.output ~= nil and nodes[tgt.node + 1] then
+      local interp = smp.interpolation or "LINEAR"
+      if not INTERP[interp] then
+        return nil, "Unknown interpolation '" .. tostring(interp) .. "' in channel " .. (ci - 1) .. "."
+      end
+      local times, e1 = G.readAccessor(doc, smp.input)
+      if not times then return nil, e1 end
+      local vals, e2 = G.readAccessor(doc, smp.output)
+      if not vals then return nil, e2 end
+      local nc = PATH_COMPONENTS[tgt.path]
+      if times.ncomp ~= 1 or vals.ncomp ~= nc then
+        return nil, "Channel " .. (ci - 1) .. " has data of the wrong shape."
+      end
+      local expect = times.count * ((interp == "CUBICSPLINE") and 3 or 1)
+      if vals.count ~= expect or times.count == 0 then
+        return nil, "Channel " .. (ci - 1) .. ": key and value counts do not match."
+      end
+      out.channels[#out.channels + 1] = {
+        node = tgt.node + 1, path = tgt.path, interp = interp,
+        times = times.data, values = vals.data, nc = nc,
+      }
+      if times.data[1] < out.tmin then out.tmin = times.data[1] end
+      if times.data[times.count] > out.tmax then out.tmax = times.data[times.count] end
+    end
+  end
+  if #out.channels == 0 then
+    return nil, "Animation '" .. out.name .. "' has no translation/rotation/scale channels."
+  end
+  return out
+end
+
+return G
+
+end
+
+__loaders["pixrig.clip"] = function(require)
+-- Intermediate clip model for the 3D animation import (PB-070).
+-- Pure Lua (no Aseprite API).
+--
+-- A clip is a skeleton animation resampled at a fixed fps, with the position of
+-- every joint in WORLD space for every frame:
+--   clip = {
+--     name, fps, frames, duration,
+--     joints = { { name, rawName, node, parent } },   -- parent: joint index, 0 = none
+--     world  = { [frame] = { [joint] = { x, y, z } } },
+--     rest   = { [joint] = { x, y, z } },              -- node rest pose (bind pose)
+--     height, heightMethod, truncated, byName,
+--   }
+-- Positions are divided by the character's height, so the character is 1.0
+-- tall whatever the units or the armature scale in the file (Mixamo -> Blender
+-- often leaves 0.01 / 100 scales on the armature object; the full 4x4 forward
+-- kinematics over the whole node chain absorbs them).
+
+local Glb = require("pixrig.glb")
+local V = require("pixrig.vmath")
+
+local Clip = {}
+
+Clip.MAX_FRAMES = 5000
+
+-- Names ----------------------------------------------------------------------
+
+-- "mixamorig:LeftArm", "mixamorig1:LeftArm", "mixamorig_LeftArm" -> "LeftArm".
+function Clip.cleanName(name)
+  local n = name:gsub("^[Mm][Ii][Xx][Aa][Mm][Oo][Rr][Ii][Gg]%d*[:_%.%-]?", "")
+  if n == "" then return name end
+  return n
+end
+
+-- Sampling -------------------------------------------------------------------
+
+-- Value of an animation channel at time t, as a table of ch.nc numbers.
+-- LINEAR: lerp (slerp for rotation). STEP: previous key. CUBICSPLINE: the
+-- glTF Hermite spline (rotations are re-normalised).
+function Clip.sample(ch, t)
+  local times, vals, nc = ch.times, ch.values, ch.nc
+  local n = #times
+  local cubic = ch.interp == "CUBICSPLINE"
+
+  local function key(i)                     -- value of key i
+    local o = cubic and ((i - 1) * 3 + 1) * nc or (i - 1) * nc
+    local r = {}
+    for k = 1, nc do r[k] = vals[o + k] end
+    return r
+  end
+
+  if t <= times[1] then return key(1) end
+  if t >= times[n] then return key(n) end
+
+  local lo, hi = 1, n                       -- times[lo] <= t < times[hi]
+  while hi - lo > 1 do
+    local mid = (lo + hi) // 2
+    if times[mid] <= t then lo = mid else hi = mid end
+  end
+  local dt = times[hi] - times[lo]
+  if dt <= 0 or ch.interp == "STEP" then return key(lo) end
+  local u = (t - times[lo]) / dt
+
+  if cubic then
+    local u2, u3 = u * u, u * u * u
+    local h00, h10, h01, h11 = 2 * u3 - 3 * u2 + 1, u3 - 2 * u2 + u, -2 * u3 + 3 * u2, u3 - u2
+    local o0, o1 = (lo - 1) * 3 * nc, (hi - 1) * 3 * nc
+    local r = {}
+    for k = 1, nc do
+      local v0, b0 = vals[o0 + nc + k], vals[o0 + 2 * nc + k]      -- value, out-tangent of lo
+      local a1, v1 = vals[o1 + k], vals[o1 + nc + k]               -- in-tangent, value of hi
+      r[k] = h00 * v0 + h10 * dt * b0 + h01 * v1 + h11 * dt * a1
+    end
+    if ch.path == "rotation" then r = V.quatNormalize(r) end
+    return r
+  end
+
+  local a, b = key(lo), key(hi)
+  if ch.path == "rotation" then return V.quatSlerp(a, b, u) end
+  local r = {}
+  for k = 1, nc do r[k] = a[k] + (b[k] - a[k]) * u end
+  return r
+end
+
+-- Character height ------------------------------------------------------------
+
+local function squash(name)
+  return (name:lower():gsub("[^%w]", ""))
+end
+
+local function dist(a, b)
+  return math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2 + (a[3] - b[3]) ^ 2)
+end
+
+-- Height of the character from one pose: distance from the head (HeadTop_End,
+-- else Head) to the farthest foot/toe joint. Without such joints it falls back
+-- to the vertical extent of all joints. Returns height (>0), method.
+function Clip.measureHeight(joints, pos)
+  local head, headRank = nil, 0
+  local feet = {}
+  for i, j in ipairs(joints) do
+    local sq = squash(j.name)
+    if sq == "headtopend" and headRank < 2 then head, headRank = pos[i], 2
+    elseif sq == "head" and headRank < 1 then head, headRank = pos[i], 1 end
+    if sq:find("foot", 1, true) or sq:find("toe", 1, true) then feet[#feet + 1] = pos[i] end
+  end
+  if head and #feet > 0 then
+    local best = 0
+    for _, f in ipairs(feet) do
+      local d = dist(head, f)
+      if d > best then best = d end
+    end
+    if best > 1e-9 then return best, "head-foot" end
+  end
+  local lo, hi = math.huge, -math.huge
+  for i = 1, #joints do
+    local y = pos[i][2]
+    if y < lo then lo = y end
+    if y > hi then hi = y end
+  end
+  if hi - lo > 1e-9 then return hi - lo, "bbox" end
+  return 1, "none"
+end
+
+-- Build ----------------------------------------------------------------------
+
+-- doc: result of Glb.parse; animIndex: Glb animation index (1-based).
+-- opts.fps (default 30, 1..240), opts.maxFrames (default Clip.MAX_FRAMES),
+-- opts.heightFrom = "first" (default, first frame) | "rest" (node rest pose).
+-- Returns clip, or nil, message.
+function Clip.build(doc, animIndex, opts)
+  opts = opts or {}
+  local fps = math.max(1, math.min(240, opts.fps or 30))
+  local maxFrames = opts.maxFrames or Clip.MAX_FRAMES
+
+  local nodes, nerr = Glb.nodes(doc)
+  if not nodes then return nil, nerr end
+  local anim, aerr = Glb.loadAnimation(doc, animIndex)
+  if not anim then return nil, aerr end
+
+  local chans = {}                          -- node -> { translation=, rotation=, scale= }
+  for _, ch in ipairs(anim.channels) do
+    chans[ch.node] = chans[ch.node] or {}
+    chans[ch.node][ch.path] = ch
+  end
+
+  -- Joints: the largest skin, or (without skins) every animated node.
+  local isJoint = {}
+  local skin = Glb.mainSkin(doc)
+  if skin then
+    for _, n in ipairs(skin.joints) do
+      if nodes[n] then isJoint[n] = true end
+    end
+  else
+    for n in pairs(chans) do isJoint[n] = true end
+  end
+  if next(isJoint) == nil then return nil, "No skeleton joints found in this file." end
+  local moved = false
+  for n in pairs(isJoint) do
+    if chans[n] then moved = true break end
+  end
+  if not moved then
+    return nil, "This animation does not move any joint of the skeleton."
+  end
+
+  -- Every joint plus all of its ancestors (the armature object may carry a
+  -- scale / rotation), ordered parents-first.
+  local needed, order = {}, {}
+  local function visit(n)
+    if needed[n] then return end
+    local p = nodes[n].parent
+    if p then visit(p) end
+    needed[n] = true
+    order[#order + 1] = n
+  end
+  for n = 1, #nodes do
+    if isJoint[n] then visit(n) end
+  end
+
+  local jointOf, joints = {}, {}
+  local used = {}
+  for _, n in ipairs(order) do
+    if isJoint[n] then
+      local raw = nodes[n].name
+      local nm = Clip.cleanName(raw)
+      if used[nm] then
+        local k = 2
+        while used[nm .. "_" .. k] do k = k + 1 end
+        nm = nm .. "_" .. k
+      end
+      used[nm] = true
+      joints[#joints + 1] = { name = nm, rawName = raw, node = n, parent = 0 }
+      jointOf[n] = #joints
+    end
+  end
+  for _, j in ipairs(joints) do
+    local p = nodes[j.node].parent
+    while p do
+      if jointOf[p] then j.parent = jointOf[p] break end
+      p = nodes[p].parent
+    end
+  end
+
+  local restLocal = {}
+  for _, n in ipairs(order) do
+    local nd = nodes[n]
+    restLocal[n] = V.mat4FromTRS(nd.t, nd.r, nd.s)
+  end
+
+  -- World positions of all joints; t == nil gives the rest pose.
+  local function pass(t)
+    local world, pos = {}, {}
+    for _, n in ipairs(order) do
+      local lm = restLocal[n]
+      local c = t and chans[n]
+      if c then
+        local nd = nodes[n]
+        local tr = c.translation and Clip.sample(c.translation, t) or nd.t
+        local ro = c.rotation and Clip.sample(c.rotation, t) or nd.r
+        local sc = c.scale and Clip.sample(c.scale, t) or nd.s
+        lm = V.mat4FromTRS(tr, ro, sc)
+      end
+      local p = nodes[n].parent
+      local m = p and V.mat4Mul(world[p], lm) or lm
+      world[n] = m
+      local ji = jointOf[n]
+      if ji then
+        local x, y, z = m[13], m[14], m[15]
+        pos[ji] = { x, y, z }
+      end
+    end
+    return pos
+  end
+
+  -- Frames: resample the whole animation at `fps`.
+  local t0, t1 = anim.tmin, anim.tmax
+  local nframes = math.floor((t1 - t0) * fps + 1e-6) + 1
+  local truncated = false
+  if nframes > maxFrames then nframes, truncated = maxFrames, true end
+  if nframes < 1 then nframes = 1 end
+
+  local world = {}
+  for f = 1, nframes do world[f] = pass(t0 + (f - 1) / fps) end
+  local rest = pass(nil)
+
+  -- Normalise size: the character becomes 1.0 tall.
+  local height, method
+  if opts.heightFrom == "rest" then
+    height, method = Clip.measureHeight(joints, rest)
+  else
+    height, method = Clip.measureHeight(joints, world[1])
+  end
+  local inv = 1 / height
+  local function scale(p) p[1], p[2], p[3] = p[1] * inv, p[2] * inv, p[3] * inv end
+  for f = 1, nframes do
+    for ji = 1, #joints do scale(world[f][ji]) end
+  end
+  for ji = 1, #joints do scale(rest[ji]) end
+
+  local byName = {}
+  for i, j in ipairs(joints) do byName[j.name] = i end
+
+  return {
+    name = anim.name, fps = fps, frames = nframes, duration = t1 - t0,
+    joints = joints, world = world, rest = rest,
+    height = height, heightMethod = method, truncated = truncated, byName = byName,
+  }
+end
+
+return Clip
+
+end
+
+__loaders["pixrig.retarget"] = function(require)
+-- Projection and retargeting of a 3D clip onto a 2D rig (PB-070).
+-- Pure Lua, no Aseprite API.
+--
+-- CAMERA (angles in degrees, orthographic). World space is glTF's: Y up, the
+-- character faces +Z, and its left side is +X. Points are rotated by
+-- Yaw -> Pitch -> Roll, then the screen is x = x, y = -y (2D y points down).
+--   yaw   rotation about the vertical axis. 0 = Front (the character faces the
+--         viewer), +90 = Right profile (the character faces screen-right and
+--         shows its right side), -90 = Left profile (faces screen-left, shows
+--         its left side), +-180 = Back. Positive yaw turns the character
+--         counter-clockwise seen from above.
+--   pitch positive = the camera looks from above (the head tilts toward the
+--         viewer), negative = from below.
+--         keepHeight (v0.9.7): the vertical axis keeps its length (y' = y - z*sin(pitch),
+--         an oblique, pixel-art style view) instead of being squashed by cos(pitch).
+--         Bones of the 2D rig have a fixed length and take only a direction, so a
+--         squashed projection exaggerates every swing angle (26.6 deg at pitch 0
+--         becomes 45 deg at pitch 60). Depth still shifts things up/down.
+--   roll  positive = the picture turns counter-clockwise on the screen.
+--   flip  mirrors the picture horizontally (after the rotations).
+--   scale pixels per character height (the clip is normalised to height 1).
+-- Depth `z` is returned too; larger z = closer to the viewer. It is not used by
+-- the retarget itself yet (kept for layer ordering in a later version).
+
+local R = {}
+
+local rad, deg, sin, cos, atan = math.rad, math.deg, math.sin, math.cos, math.atan
+local EPS = 1e-5            -- projected bone shorter than this (in character heights) has no direction
+
+local function fk(n) return string.format("%d", n) end
+local function wrap180(a) return (a + 180) % 360 - 180 end
+local function squash(s) return (s:lower():gsub("[^%w]", "")) end
+
+-- Camera / projection --------------------------------------------------------
+
+function R.defaultCamera()
+  return { yaw = 0, pitch = 0, roll = 0, flip = false, scale = 64, keepHeight = true }
+end
+
+-- True when the walk runs mostly along the viewing axis (front or back view):
+-- angles alone cannot show the stride there.
+function R.isFrontBack(yaw)
+  local a = math.abs(((yaw or 0) + 180) % 360 - 180)
+  return a < 20 or a > 160
+end
+
+-- Label for the Yaw slider ("Front", "Right profile", "Back", "Left profile").
+function R.yawLabel(yaw)
+  yaw = wrap180(yaw or 0)
+  if math.abs(yaw) < 45 then return "Front" end
+  if math.abs(yaw) >= 135 then return "Back" end
+  return (yaw > 0) and "Right profile" or "Left profile"
+end
+
+-- World point -> screen x, y (pixels, y down) and depth z.
+function R.project(cam, x, y, z)
+  local ya, pi, ro = rad(cam.yaw or 0), rad(cam.pitch or 0), rad(cam.roll or 0)
+  local cy, sy = cos(ya), sin(ya)
+  x, z = x * cy + z * sy, -x * sy + z * cy                 -- yaw about Y
+  local cp, sp = cos(pi), sin(pi)
+  if cam.keepHeight then
+    y, z = y - z * sp, y * sp + z * cp                     -- oblique: height keeps its length
+  else
+    y, z = y * cp - z * sp, y * sp + z * cp                -- pitch about X
+  end
+  local cr, sr = cos(ro), sin(ro)
+  x, y = x * cr - y * sr, x * sr + y * cr                  -- roll about the view axis
+  if cam.flip then x = -x end
+  local k = cam.scale or 1
+  return x * k, -y * k, z * k
+end
+
+-- Projected joints of one frame (or of the rest pose with frame = nil):
+-- { [joint] = { x, y, z } } in pixels (clip units * cam.scale).
+function R.projectFrame(cam, clip, frame)
+  local src = frame and clip.world[frame] or clip.rest
+  local out = {}
+  for i, p in ipairs(src) do
+    local x, y, z = R.project(cam, p[1], p[2], p[3])
+    out[i] = { x, y, z }
+  end
+  return out
+end
+
+-- Height in pixels of the rig's skeleton (vertical extent of bone ends), for
+-- "Fit to rig height".
+function R.fitScale(rig)
+  local lo, hi = math.huge, -math.huge
+  for _, b in ipairs(rig.bones) do
+    if b.group ~= 0 then
+      lo = math.min(lo, b.ay, b.by)
+      hi = math.max(hi, b.ay, b.by)
+    end
+  end
+  if hi - lo < 1 then return 64 end
+  return hi - lo
+end
+
+-- Automatic bone mapping --------------------------------------------------------
+
+-- Rig bone base name (side removed, letters only, lower case) -> candidate
+-- (head joint, tail joint) pairs in Mixamo names, the first pair present in the
+-- clip wins. `sided` pairs get "Left"/"Right" in front of both names.
+local SPEC = {}
+local function spec(names, sided, pairs_)
+  for _, n in ipairs(names) do SPEC[n] = { sided = sided, pairs = pairs_ } end
+end
+spec({ "hips", "pelvis" }, false, { { "Hips", "Spine" } })
+spec({ "spine" }, false, { { "Spine", "Spine1" } })
+spec({ "spine1" }, false, { { "Spine1", "Spine2" } })
+spec({ "spine2" }, false, { { "Spine2", "Neck" } })
+spec({ "chest", "torso" }, false, { { "Spine", "Neck" } })
+spec({ "neck" }, false, { { "Neck", "Head" } })
+spec({ "head" }, false, { { "Head", "HeadTop_End" }, { "Neck", "Head" } })
+spec({ "shoulder", "clavicle" }, true, { { "Shoulder", "Arm" } })
+spec({ "upperarm", "arm" }, true, { { "Arm", "ForeArm" } })
+spec({ "forearm", "lowerarm", "elbow" }, true, { { "ForeArm", "Hand" } })
+spec({ "hand", "wrist" }, true, { { "Hand", "HandMiddle1" }, { "Hand", "HandIndex1" }, { "ForeArm", "Hand" } })
+spec({ "thigh", "upleg", "upperleg" }, true, { { "UpLeg", "Leg" } })
+spec({ "shin", "calf", "lowerleg" }, true, { { "Leg", "Foot" } })
+spec({ "foot", "ankle" }, true, { { "Foot", "ToeBase" } })
+spec({ "toe", "toes" }, true, { { "ToeBase", "Toe_End" } })
+
+-- "upper_arm_L" -> "upper_arm", "L";  "LeftHand" -> "Hand", "L";  "spine" -> "spine", nil
+local function parseSide(name)
+  local b, t = name:match("^(.-)[_%.%-%s]([LlRr])$")
+  if b and b ~= "" then return b, t:upper() end
+  t, b = name:match("^([LlRr])[_%.%-%s](.+)$")
+  if t then return b, t:upper() end
+  local lower = name:lower()
+  for _, tok in ipairs({ { "left", "L" }, { "right", "R" } }) do
+    local n = #tok[1]
+    if #lower > n and lower:sub(-n) == tok[1] then
+      return (name:sub(1, #name - n):gsub("[_%.%-%s]+$", "")), tok[2]
+    end
+    if #lower > n and lower:sub(1, n) == tok[1] then
+      return (name:sub(n + 1):gsub("^[_%.%-%s]+", "")), tok[2]
+    end
+  end
+  return name, nil
+end
+
+-- Returns mapping, report.
+--   mapping[boneId] = { head = jointName, tail = jointName }   ("" when unmatched)
+--   report = { unmatched = {bone names}, helpers = count, matched = count }
+-- Side bones (names with L/R/Left/Right) are matched by what the camera shows:
+-- a rig bone on the screen-left of the mirror axis takes the source limb that is
+-- on the screen-left in the projected rest pose (so at Yaw 0 a rig "_L" bone on
+-- the left of the picture follows Mixamo's Right limb, at Yaw 180 its Left limb).
+-- When that is ambiguous (profiles) the bone's own L/R name decides.
+function R.autoMap(rig, clip, cam)
+  cam = cam or R.defaultCamera()
+  local jointBySq = {}
+  for _, j in ipairs(clip.joints) do jointBySq[squash(j.name)] = j.name end
+  local restP = R.projectFrame({ yaw = cam.yaw, pitch = cam.pitch, roll = cam.roll, flip = cam.flip, scale = 1, keepHeight = cam.keepHeight }, clip, nil)
+
+  local axis = rig.mirror and rig.mirror.axisX or 0
+  if not axis or axis == 0 then
+    local sum, n = 0, 0
+    for _, b in ipairs(rig.bones) do
+      if b.group ~= 0 then sum = sum + (b.ax + b.bx) / 2; n = n + 1 end
+    end
+    axis = (n > 0) and sum / n or 0
+  end
+
+  local function resolve(sp, prefix)
+    for _, pr in ipairs(sp.pairs) do
+      local h = jointBySq[squash(prefix .. pr[1])]
+      local t = jointBySq[squash(prefix .. pr[2])]
+      if h and t then return h, t end
+    end
+    return nil
+  end
+
+  local function screenX(joint)
+    return restP[clip.byName[joint]][1]
+  end
+
+  local mapping, unmatched = {}, {}
+  local helpers, matched = 0, 0
+  for _, b in ipairs(rig.bones) do
+    local m = { head = "", tail = "" }
+    mapping[b.id] = m
+    if b.group == 0 then
+      helpers = helpers + 1
+    else
+      local base, side = parseSide(b.name)
+      local sp = SPEC[squash(base)] or SPEC[squash(b.name)]
+      if sp then
+        local h, t
+        if not sp.sided then
+          h, t = resolve(sp, "")
+        else
+          local lh, lt = resolve(sp, "Left")
+          local rh, rt = resolve(sp, "Right")
+          local useLeft
+          local mid = (b.ax + b.bx) / 2 - axis
+          if lh and rh and math.abs(mid) >= 0.5 and math.abs(screenX(lh) - screenX(rh)) > 1e-3 then
+            local leftIsScreenRight = screenX(lh) > screenX(rh)
+            useLeft = (mid > 0) == leftIsScreenRight
+          else
+            useLeft = (side ~= "R")
+          end
+          if useLeft then h, t = lh, lt else h, t = rh, rt end
+          if not h then h, t = lh, lt end
+          if not h then h, t = rh, rt end
+        end
+        if h then m.head, m.tail = h, t; matched = matched + 1 end
+      end
+      if m.head == "" then unmatched[#unmatched + 1] = b.name end
+    end
+  end
+  return mapping, { unmatched = unmatched, helpers = helpers, matched = matched }
+end
+
+-- Retarget ---------------------------------------------------------------------
+
+-- Keeps only the keys needed to stay within `tols` (per channel) of the full
+-- sampling when interpolated linearly. vals[i] = { rot, dx, dy }.
+local function simplify(vals, tols)
+  local n = #vals
+  local keep = { [1] = true, [n] = true }
+  local stack = { { 1, n } }
+  while #stack > 0 do
+    local seg = table.remove(stack)
+    local a, b = seg[1], seg[2]
+    local worst, wi = 0, nil
+    for i = a + 1, b - 1 do
+      local t = (i - a) / (b - a)
+      local e = 0
+      for c = 1, 3 do
+        local lerp = vals[a][c] + (vals[b][c] - vals[a][c]) * t
+        local err = math.abs(vals[i][c] - lerp) / tols[c]
+        if err > e then e = err end
+      end
+      if e > worst then worst, wi = e, i end
+    end
+    if wi and worst > 1 then
+      keep[wi] = true
+      stack[#stack + 1] = { a, wi }
+      stack[#stack + 1] = { wi, b }
+    end
+  end
+  return keep
+end
+
+-- params:
+--   cam        camera (R.defaultCamera() fields)
+--   mapping    mapping[boneId] = { head = jointName, tail = jointName } (see autoMap)
+--   mode       "absolute" (default) | "relative"
+--              absolute: the rig bone takes the projected 3D direction as is;
+--              relative: only the change from the 3D rest (bind) pose of the same
+--              projection is applied on top of the rig's own rest angle.
+--   name       animation name (default: clip name)
+--   firstFrame, lastFrame   clip frame range (default: all)
+--   keepEvery  true = key every frame; false (default) drops keys that linear
+--              interpolation reproduces within tolAngle degrees / tolMove pixels
+--   tolAngle (0.5), tolMove (0.1)
+--   rootBone   rig bone id that receives the pelvis motion (default: the root of
+--              the bone that follows the pelvis)
+-- Returns anim, report or nil, message.
+--   anim   = { name, frames, fps, interp = "linear", keys }  (no id: not in the rig yet)
+--   report = { mapped, unmapped = {names}, rootBone, frames, keysBefore, keysAfter,
+--              depth = { [frame] = { [boneId] = z } } }
+function R.retarget(rig, clip, params)
+  params = params or {}
+  local cam = params.cam or R.defaultCamera()
+  local map = params.mapping or {}
+  local relative = params.mode == "relative"
+  local f0 = math.max(1, math.min(clip.frames, math.floor(params.firstFrame or 1)))
+  local f1 = math.max(f0, math.min(clip.frames, math.floor(params.lastFrame or clip.frames)))
+  local n = f1 - f0 + 1
+  if #rig.bones == 0 then return nil, "The rig has no bones." end
+
+  -- resolve the mapping to joint indices
+  local jh, jt, mappedCount = {}, {}, 0
+  for _, b in ipairs(rig.bones) do
+    local m = map[b.id]
+    if m and m.head and m.tail and m.head ~= "" and m.tail ~= "" then
+      local h, t = clip.byName[m.head], clip.byName[m.tail]
+      if h and t and h ~= t then
+        jh[b.id], jt[b.id] = h, t
+        mappedCount = mappedCount + 1
+      end
+    end
+  end
+  if mappedCount == 0 then return nil, "No bone is mapped to a joint of the clip." end
+
+  -- parents first
+  local ordered, seen = {}, {}
+  local function visit(b, depth)
+    if seen[b.id] or depth > 512 then return end
+    seen[b.id] = true
+    local p = (b.parent ~= 0) and rig:get(b.parent) or nil
+    if p then visit(p, depth + 1) end
+    ordered[#ordered + 1] = b
+  end
+  for _, b in ipairs(rig.bones) do visit(b, 0) end
+
+  -- pelvis joint and the rig root that follows it
+  local pelvis
+  for i, j in ipairs(clip.joints) do
+    local sq = squash(j.name)
+    if sq == "hips" or sq == "pelvis" then pelvis = i break end
+  end
+  local pick
+  if params.rootBone and rig:get(params.rootBone) then
+    pick = rig:get(params.rootBone)
+  else
+    for _, b in ipairs(ordered) do
+      if jh[b.id] then
+        if not pick then pick = b end
+        if pelvis and jh[b.id] == pelvis then pick = b break end
+      end
+    end
+  end
+  local rootBone = pick and rig:rootOf(pick) or nil
+  if not pelvis and pick and jh[pick.id] then pelvis = jh[pick.id] end
+
+  -- source directions in the rest pose (for the relative mode)
+  local restP = R.projectFrame(cam, clip, nil)
+  local function dirAngle(P, h, t)
+    local vx, vy = P[t][1] - P[h][1], P[t][2] - P[h][2]
+    local k = cam.scale or 1
+    if math.sqrt(vx * vx + vy * vy) < EPS * math.max(k, 1e-9) then return nil end
+    return deg(atan(vy, vx))
+  end
+
+  local restAng = {}
+  for _, b in ipairs(rig.bones) do restAng[b.id] = deg(atan(b.by - b.ay, b.bx - b.ax)) end
+
+  local raw = {}                      -- raw[boneId][i] = { rot, dx, dy }
+  local lastTarget, lastRot = {}, {}
+  local depth = {}
+  local p0 = pelvis and R.projectFrame(cam, clip, f0)[pelvis] or nil
+
+  for i = 1, n do
+    local P = R.projectFrame(cam, clip, f0 + i - 1)
+    local Theta = {}
+    depth[i] = {}
+    for _, b in ipairs(ordered) do
+      local thetaParent = (b.parent ~= 0) and Theta[b.parent] or 0
+      local asm = rig:assemblyChannels(b.id)
+      local rot = 0
+      local isRoot = rootBone and b.id == rootBone.id
+
+      if jh[b.id] then
+        local h, t = jh[b.id], jt[b.id]
+        local a = dirAngle(P, h, t)
+        local target
+        if a then
+          if relative then
+            local a0 = dirAngle(restP, h, t)
+            target = a0 and (restAng[b.id] + wrap180(a - a0)) or a
+          else
+            target = a
+          end
+        end
+        target = target or lastTarget[b.id] or (relative and restAng[b.id]) or dirAngle(restP, h, t) or restAng[b.id]
+        lastTarget[b.id] = target
+        local r = wrap180(wrap180(target - restAng[b.id] - thetaParent) - asm)
+        if lastRot[b.id] ~= nil then r = lastRot[b.id] + wrap180(r - lastRot[b.id]) end
+        lastRot[b.id] = r
+        rot = r
+        depth[i][b.id] = (P[h][3] + P[t][3]) / 2
+      end
+      Theta[b.id] = thetaParent + rot + asm
+
+      if jh[b.id] or isRoot then
+        local dx, dy = 0, 0
+        if isRoot and pelvis and p0 then
+          local pp = P[pelvis]
+          dx, dy = pp[1] - p0[1], pp[2] - p0[2]
+        end
+        local list = raw[b.id]
+        if not list then list = {}; raw[b.id] = list end
+        list[i] = { rot, dx, dy }
+      end
+    end
+  end
+
+  -- keys (optionally thinned out)
+  local keys, before, after = {}, 0, 0
+  local tols = { params.tolAngle or 0.5, params.tolMove or 0.1, params.tolMove or 0.1 }
+  for _, b in ipairs(rig.bones) do
+    local list = raw[b.id]
+    if list then
+      local keep
+      if params.keepEvery or n <= 2 then
+        keep = {}
+        for i = 1, n do keep[i] = true end
+      else
+        keep = simplify(list, tols)
+      end
+      local bk = {}
+      for i = 1, n do
+        before = before + 1
+        if keep[i] then
+          bk[fk(i)] = { rot = list[i][1], dx = list[i][2], dy = list[i][3] }
+          after = after + 1
+        end
+      end
+      keys[fk(b.id)] = bk
+    end
+  end
+
+  local unmapped = {}
+  for _, b in ipairs(rig.bones) do
+    if b.group ~= 0 and not jh[b.id] then unmapped[#unmapped + 1] = b.name end
+  end
+
+  local anim = {
+    name = params.name or clip.name, frames = n, fps = clip.fps, interp = "linear", keys = keys,
+  }
+  return anim, {
+    mapped = mappedCount, unmapped = unmapped, rootBone = rootBone and rootBone.id or nil,
+    frames = n, keysBefore = before, keysAfter = after, depth = depth,
+  }
+end
+
+return R
+
+end
+
+__loaders["pixrig.ui_import"] = function(require)
+-- "PixRig Import" window (PB-070): loads a .glb, projects its skeleton
+-- animation with an adjustable camera and turns it into a new rig animation.
+--
+-- Two floating dialogs, like the other PixelBone windows:
+--   * the import window (file, clip, camera sliders, preview, Import button);
+--   * "Bone mapping" (one pair of drop-downs per rig bone), opened on demand.
+-- The preview animation is a temporary table; rig.anims is only touched by the
+-- Import button, after ctx.pushUndo().
+--
+-- ctx = { rig, sprite, pushUndo, onImported(anim), status(text), onclose() }
+
+local Glb = require("pixrig.glb")
+local Clip = require("pixrig.clip")
+local Retarget = require("pixrig.retarget")
+local Skin = require("pixrig.skin")
+
+local M = {}
+
+local STRIP_H = 22                    -- frame strip at the bottom of the preview
+local MAX_FRAMES = 500                -- same limit as the main Timeline
+local NONE = "(none)"
+
+local COL = {
+  bg     = Color{ r = 34,  g = 34,  b = 38 },
+  panel  = Color{ r = 46,  g = 46,  b = 52 },
+  border = Color{ r = 120, g = 120, b = 130 },
+  bone3d = Color{ r = 150, g = 190, b = 255 },
+  mapped = Color{ r = 255, g = 200, b = 60 },
+  joint  = Color{ r = 235, g = 235, b = 240 },
+  bone2d = Color{ r = 190, g = 225, b = 255 },
+  text   = Color{ r = 235, g = 235, b = 240 },
+  quiet  = Color{ r = 150, g = 150, b = 160 },
+  cell   = Color{ r = 58,  g = 58,  b = 64 },
+  cur    = Color{ r = 90,  g = 140, b = 220 },
+  side   = Color{ r = 38,  g = 39,  b = 46 },
+}
+
+local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+
+local function deepcopy(t)
+  if type(t) ~= "table" then return t end
+  local r = {}
+  for k, v in pairs(t) do r[k] = deepcopy(v) end
+  return r
+end
+
+-- Aseprite's console shows only the first line of an error: show it all.
+local function showError(err)
+  local lines = {}
+  for l in tostring(err):gmatch("[^\r\n]+") do
+    lines[#lines + 1] = l
+    if #lines >= 14 then break end
+  end
+  pcall(print, tostring(err))
+  pcall(function() app.alert{ title = "PixRig Import error", text = lines } end)
+end
+
+local function line(ctx, x1, y1, x2, y2, color, w)
+  ctx.color = color
+  ctx.strokeWidth = w or 1
+  ctx:beginPath()
+  ctx:moveTo(x1, y1)
+  ctx:lineTo(x2, y2)
+  ctx:stroke()
+end
+
+-- Reads a whole file as bytes. Returns data, or nil, message.
+local function readFile(path)
+  if type(path) ~= "string" or path == "" then return nil, "Choose a .glb file first." end
+  local ok, f, ferr = pcall(io.open, path, "rb")
+  if not ok or not f then
+    return nil, "Could not open the file. If Aseprite asked for permission to read files, "
+      .. "allow it and press Load again. (" .. tostring(ok and ferr or f) .. ")"
+  end
+  local size = f:seek("end")
+  if size and size > Glb.MAX_BYTES then
+    f:close()
+    return nil, "The file is larger than 100 MB; refusing to load it."
+  end
+  f:seek("set", 0)
+  local data = f:read("a")
+  f:close()
+  if not data then return nil, "The file could not be read." end
+  return data
+end
+
+-- Opens the import window. Returns a handle { close = fn } or nil.
+function M.open(ctx)
+  local rig = ctx.rig
+  local function status(t) if ctx.status then ctx.status(t) end end
+
+  local s = {
+    doc = nil, clip = nil, animIdx = nil, clipByLabel = {},
+    mapping = {}, mapReport = nil, autoFollow = true,
+    result = nil, report = nil, err = nil, dirty = true,
+    frame = 1, playing = false, timer = nil, scrub = false,
+    p = { yaw = 0, pitch = 0, roll = 0, flip = false, scale = Retarget.fitScale(rig),
+          mode = "absolute", keep = false, first = 1, last = 1, fps = 30, heightRest = false, keepHeight = true },
+    paintErr = nil, skinImg = nil, skinKey = nil, offY = nil, offKey = nil,
+    -- control values (the window is one owner-drawn canvas, like the main one)
+    u = { file = "", name = "", clipLabels = {}, clipLabel = nil,
+          yaw = 0, pitch = 0, roll = 0, flip = false, scale = Retarget.fitScale(rig),
+          mode = "Absolute", keep = false, hrest = false, first = 1, last = 1, fps = 30, kh = true },
+    info1 = "Choose a .glb (Mixamo / Blender export with an animation).", info2 = "",
+    scroll = 0, contentH = 0, hits = {}, rects = {},
+  }
+
+  local dlg, mdlg
+  local repaint, recompute
+  local wrap
+
+  ------------------------------------------------------------- parameters
+  local function readParams()
+    local d = s.u
+    local p = s.p
+    p.yaw = clamp(math.floor(tonumber(d.yaw) or 0), -180, 180)
+    p.pitch = clamp(math.floor(tonumber(d.pitch) or 0), -60, 60)
+    p.roll = clamp(math.floor(tonumber(d.roll) or 0), -30, 30)
+    p.flip = d.flip and true or false
+    p.scale = math.max(1, tonumber(d.scale) or p.scale)
+    p.mode = (type(d.mode) == "string" and d.mode:sub(1, 3) == "Rel") and "relative" or "absolute"
+    p.keep = d.keep and true or false
+    p.heightRest = d.hrest and true or false
+    p.keepHeight = d.kh ~= false
+    local n = s.clip and s.clip.frames or 1
+    p.first = clamp(math.floor(tonumber(d.first) or 1), 1, n)
+    p.last = clamp(math.floor(tonumber(d.last) or n), p.first, n)
+    s.capped = false
+    if p.last - p.first + 1 > MAX_FRAMES then
+      p.last = p.first + MAX_FRAMES - 1
+      s.capped = true
+    end
+    d.yaw, d.pitch, d.roll, d.first, d.last = p.yaw, p.pitch, p.roll, p.first, p.last
+    d.scale = p.scale
+  end
+
+  local function camera()
+    local p = s.p
+    return { yaw = p.yaw, pitch = p.pitch, roll = p.roll, flip = p.flip, scale = p.scale, keepHeight = p.keepHeight }
+  end
+
+  local function updateLabels()
+    local p = s.p
+    if s.clip then
+      s.info1 = (string.format("%d frames @ %d fps | height from %s%s",
+        s.clip.frames, s.clip.fps, s.clip.heightMethod == "head-foot" and "head to foot" or
+        (s.clip.heightMethod == "bbox" and "joint extent" or "default"),
+        s.clip.truncated and " | TRUNCATED" or ""))
+      local mapped = s.report and s.report.mapped
+      local un = s.mapReport and #s.mapReport.unmatched or 0
+      local txt = string.format("Mapping: %s | %s bones mapped, %d rig bones without a joint",
+        s.autoFollow and "auto" or "manual", tostring(mapped or "?"), un)
+      if s.err then txt = s.err end
+      s.info2 = txt
+    end
+  end
+
+  repaint = function()
+    if dlg then dlg:repaint() end
+  end
+
+  -------------------------------------------------------------- mapping
+  local function jointOptions()
+    local o = { NONE }
+    if s.clip then
+      for _, j in ipairs(s.clip.joints) do o[#o + 1] = j.name end
+    end
+    return o
+  end
+
+  local function syncMappingWidgets()
+    if not mdlg then return end
+    s.syncing = true
+    for _, b in ipairs(rig.bones) do
+      local m = s.mapping[b.id]
+      if m and b.group ~= 0 then
+        pcall(function()
+          mdlg:modify{ id = "mh" .. b.id, option = (m.head ~= "" and m.head) or NONE }
+          mdlg:modify{ id = "mt" .. b.id, option = (m.tail ~= "" and m.tail) or NONE }
+        end)
+      end
+    end
+    s.syncing = false
+  end
+
+  local function autoMap()
+    if not s.clip then return end
+    s.mapping, s.mapReport = Retarget.autoMap(rig, s.clip, camera())
+    s.autoFollow = true
+    syncMappingWidgets()
+  end
+
+  local function openMapping()
+    if not s.clip then status("Load a GLB first."); return end
+    if mdlg then return end
+    mdlg = Dialog{ title = "PixRig Import - Bone mapping", onclose = function() mdlg = nil end }
+    if not mdlg then status("Native dialog is not available."); return end
+    local opts = jointOptions()
+    mdlg:label{ text = "Rig bone -> source joint (head -> tail). Changing a row switches to manual mapping." }
+    mdlg:newrow()
+    for _, b in ipairs(rig.bones) do
+      if b.group ~= 0 then
+        local m = s.mapping[b.id] or { head = "", tail = "" }
+        local id = b.id
+        mdlg:label{ text = b.name }
+        mdlg:combobox{ id = "mh" .. id, options = opts, option = (m.head ~= "" and m.head) or NONE,
+          onchange = function()
+            if s.syncing then return end
+            local v = mdlg.data["mh" .. id]
+            s.mapping[id] = s.mapping[id] or { head = "", tail = "" }
+            s.mapping[id].head = (v == NONE) and "" or v
+            s.autoFollow = false
+            s.dirty = true
+            pcall(updateLabels)
+            repaint()
+          end }
+        mdlg:combobox{ id = "mt" .. id, options = opts, option = (m.tail ~= "" and m.tail) or NONE,
+          onchange = function()
+            if s.syncing then return end
+            local v = mdlg.data["mt" .. id]
+            s.mapping[id] = s.mapping[id] or { head = "", tail = "" }
+            s.mapping[id].tail = (v == NONE) and "" or v
+            s.autoFollow = false
+            s.dirty = true
+            pcall(updateLabels)
+            repaint()
+          end }
+        mdlg:newrow()
+      end
+    end
+    mdlg:button{ text = "Auto-map", onclick = function()
+      autoMap(); s.dirty = true; updateLabels(); repaint()
+    end }
+    mdlg:button{ text = "Close", onclick = function() mdlg:close() end }
+    mdlg:show{ wait = false }
+  end
+
+  ----------------------------------------------------------------- clip
+  local function stopPlay()
+    s.playing = false
+    if s.timer then pcall(function() s.timer:stop() end) end
+  end
+
+  local function buildClip()
+    if not s.doc or not s.animIdx then return end
+    stopPlay()
+    local c, err = Clip.build(s.doc, s.animIdx, { fps = s.p.fps, heightFrom = s.p.heightRest and "rest" or "first" })
+    if not c then
+      s.clip = nil
+      s.err = err
+      status(err)
+      s.info1 = tostring(err)
+      s.dirty = true
+      repaint()
+      return
+    end
+    s.clip, s.err = c, nil
+    s.frame = 1
+    s.u.first = 1
+    s.u.last = math.min(c.frames, MAX_FRAMES)
+    readParams()
+    autoMap()
+    s.dirty = true
+    updateLabels()
+    repaint()
+  end
+
+  local function loadFile()
+    local data, err = readFile(s.u.file)
+    if not data then
+      status(err)
+      app.alert{ title = "PixRig Import", text = err }
+      return
+    end
+    local doc, perr = Glb.parse(data)
+    data = nil
+    if not doc then
+      status(perr)
+      app.alert{ title = "PixRig Import", text = perr }
+      return
+    end
+    s.doc = doc
+    s.clipByLabel = {}
+    local labels = {}
+    for _, a in ipairs(doc.animations) do
+      local label = string.format("%d: %s (%.1f s)", a.index, a.name, a.duration)
+      labels[#labels + 1] = label
+      s.clipByLabel[label] = a.index
+    end
+    s.animIdx = doc.animations[1].index
+    s.u.clipLabels, s.u.clipLabel = labels, labels[1]
+    s.p.fps = clamp(math.floor(tonumber(s.u.fps) or 30), 1, 60)
+    buildClip()
+    status(string.format("Loaded %d animation(s). Pick a camera angle, then Import.", #doc.animations))
+  end
+
+  recompute = function()
+    s.dirty = false
+    s.result, s.report, s.err = nil, nil, nil
+    s.skinImg, s.skinKey, s.offKey = nil, nil, nil
+    if not s.clip then return end
+    local p = s.p
+    local res, rep = Retarget.retarget(rig, s.clip, {
+      cam = camera(), mapping = s.mapping, mode = p.mode, keepEvery = p.keep,
+      firstFrame = p.first, lastFrame = p.last,
+    })
+    if not res then
+      s.err = rep
+      return
+    end
+    s.result, s.report = res, rep
+    if s.frame > res.frames then s.frame = res.frames end
+    if s.frame < 1 then s.frame = 1 end
+  end
+
+  -- Called by every control that changes the result.
+  local function changed()
+    readParams()
+    if s.autoFollow and s.clip then
+      s.mapping, s.mapReport = Retarget.autoMap(rig, s.clip, camera())
+      syncMappingWidgets()
+    end
+    s.dirty = true
+    updateLabels()
+    repaint()
+  end
+
+  ------------------------------------------------------------- preview
+  local function startPlay()
+    if s.playing then return end
+    if not s.result then
+      status(s.err or "Nothing to play: load a .glb and make sure the rig has bones.")
+      return
+    end
+    s.playing = true
+    local ok = pcall(function()
+      if s.timer then s.timer:stop() end
+      s.timer = Timer{
+        interval = 1 / math.max(1, s.p.fps),
+        ontick = function()
+          if s.playing and s.result then
+            s.frame = (s.frame % s.result.frames) + 1
+            repaint()
+          end
+        end,
+      }
+      s.timer:start()
+    end)
+    if not ok then
+      s.playing = false
+      status("Playback needs Timer support, which this Aseprite build lacks.")
+      return
+    end
+  end
+
+  local function paintSource(gc, x0, w, h)
+    local clip = s.clip
+    if not clip then
+      gc.color = COL.quiet
+      gc:fillText("Load a .glb file", x0 + 12, 30)
+      return
+    end
+    local p = s.p
+    local S = (h - STRIP_H - 40) * 0.9
+    local pcam = { yaw = p.yaw, pitch = p.pitch, roll = p.roll, flip = p.flip, scale = S, keepHeight = p.keepHeight }
+    local f = (s.result and (p.first + s.frame - 1)) or p.first
+    local P = Retarget.projectFrame(pcam, clip, f)
+    local key = table.concat({ p.yaw, p.pitch, p.roll, tostring(p.flip), p.first, tostring(p.keepHeight) }, ":")
+    if s.offKey ~= key then
+      local P0 = Retarget.projectFrame(pcam, clip, p.first)
+      local lo, hi = math.huge, -math.huge
+      for _, q in ipairs(P0) do
+        if q[2] < lo then lo = q[2] end
+        if q[2] > hi then hi = q[2] end
+      end
+      s.offY = (h - STRIP_H) / 2 + 8 - (lo + hi) / 2
+      s.offKey = key
+    end
+    local pel = clip.byName.Hips or clip.byName.Pelvis or 1
+    local offX = x0 + w / 2 - P[pel][1]
+    local offY = s.offY
+    for i, j in ipairs(clip.joints) do
+      if j.parent > 0 then
+        line(gc, P[j.parent][1] + offX, P[j.parent][2] + offY, P[i][1] + offX, P[i][2] + offY, COL.bone3d, 1)
+      end
+    end
+    if s.result then
+      for _, b in ipairs(rig.bones) do
+        local m = s.mapping[b.id]
+        local hi_, ti = m and clip.byName[m.head], m and clip.byName[m.tail]
+        if hi_ and ti and m.head ~= "" and m.tail ~= "" then
+          line(gc, P[hi_][1] + offX, P[hi_][2] + offY, P[ti][1] + offX, P[ti][2] + offY, COL.mapped, 2)
+        end
+      end
+    end
+    gc.color = COL.joint
+    for i = 1, #clip.joints do
+      gc:fillRect(Rectangle(math.floor(P[i][1] + offX) - 1, math.floor(P[i][2] + offY) - 1, 3, 3))
+    end
+  end
+
+  local function paintRig(gc, x0, w, h)
+    local res = s.result
+    if not res then
+      gc.color = COL.quiet
+      if not s.err then
+        gc:fillText("Nothing to preview yet", x0 + 12, 30)
+        return
+      end
+      gc:fillText("No result:", x0 + 12, 30)
+      local ly = 48
+      for i, l in ipairs(wrap(s.err, w - 24)) do
+        if i > 6 then break end
+        gc:fillText(l, x0 + 12, ly); ly = ly + 16
+      end
+      if #rig.bones == 0 then
+        ly = ly + 8
+        for i, l in ipairs(wrap("Create a skeleton first: close this window, then press 'Create humanoid skeleton' in the PixelBone window (or draw bones). Then open the import again.", w - 24)) do
+          if i > 6 then break end
+          gc:fillText(l, x0 + 12, ly); ly = ly + 16
+        end
+      end
+      return
+    end
+    local sw, sh = ctx.sprite.width, ctx.sprite.height
+    local z = math.min((w - 12) / sw, (h - STRIP_H - 28) / sh)
+    if z >= 1 then z = math.floor(z) else z = math.max(0.25, z) end
+    local dx = math.floor(x0 + (w - sw * z) / 2)
+    local dy = math.floor(22 + ((h - STRIP_H - 28) - sh * z) / 2)
+    local posed = rig:pose(res, s.frame)
+    local key = rig.rev .. ":" .. tostring(s.resKey) .. ":" .. s.frame
+    gc.color = COL.panel
+    gc:fillRect(Rectangle(dx, dy, math.max(1, math.floor(sw * z)), math.max(1, math.floor(sh * z))))
+    if s.skinKey ~= key then
+      local r = Skin.render(rig, sw, sh, posed)
+      local img = Image(sw, sh)
+      local function paint(mask, c)
+        local px = app.pixelColor.rgba(c.r, c.g, c.b, 255)
+        for idx in pairs(mask) do
+          local i = idx - 1
+          img:putPixel(i % sw, i // sw, px)
+        end
+      end
+      if r.outline then paint(r.outline, rig.outlineColor) end
+      for _, g in ipairs(rig.groups) do paint(r.masks[g.id], g.color) end
+      s.skinImg, s.skinKey = img, key
+    end
+    gc:drawImage(s.skinImg, Rectangle(0, 0, sw, sh), Rectangle(dx, dy, math.max(1, math.floor(sw * z)), math.max(1, math.floor(sh * z))))
+    gc.color = COL.border
+    gc.strokeWidth = 1
+    gc:strokeRect(Rectangle(dx, dy, math.max(1, math.floor(sw * z)), math.max(1, math.floor(sh * z))))
+    for _, b in ipairs(posed) do
+      if b.group ~= 0 then
+        line(gc, dx + b.ax * z, dy + b.ay * z, dx + b.bx * z, dy + b.by * z, COL.bone2d, 1)
+      end
+    end
+  end
+
+  local function paintStrip(gc, x0, W, H)
+    local res = s.result
+    local y = H - STRIP_H
+    gc.color = COL.bg
+    gc:fillRect(Rectangle(x0, y, W, STRIP_H))
+    if not res then return end
+    local n = res.frames
+    local cw = W / n
+    for f = 1, n do
+      local x = x0 + math.floor((f - 1) * cw)
+      local w = math.max(1, math.floor(f * cw) - x - 1)
+      gc.color = (f == s.frame) and COL.cur or COL.cell
+      gc:fillRect(Rectangle(x, y + 2, w, STRIP_H - 4))
+    end
+    gc.color = COL.text
+    gc:fillText(string.format("frame %d / %d  (drag to scrub)", s.frame, n), x0 + 6, y + 5)
+  end
+
+  local function scrubTo(x, W)
+    if not s.result then return end
+    local n = s.result.frames
+    s.frame = clamp(math.floor(x / (W / n)) + 1, 1, n)
+    repaint()
+  end
+
+  ---------------------------------------------------------------- import
+  local function autoName()
+    local base = s.clip and s.clip.name or "Imported"
+    return string.format("%s (yaw %d)", base, s.p.yaw)
+  end
+
+  local function doImport()
+    if not s.clip then status("Load a .glb file first."); return end
+    readParams()
+    recompute()
+    if not s.result then
+      status(s.err or "Nothing to import.")
+      app.alert{ title = "PixRig Import", text = s.err or "Nothing to import." }
+      return
+    end
+    local res = s.result
+    local name = s.u.name
+    if type(name) ~= "string" or name == "" then name = autoName() end
+    ctx.pushUndo()
+    local a = rig:addAnim(name)
+    a.frames, a.fps, a.interp = res.frames, res.fps, "linear"
+    a.keys = deepcopy(res.keys)
+    rig:touch()
+    if ctx.onImported then ctx.onImported(a) end
+    local msg = string.format("Imported '%s': %d frame(s), %d key(s).", a.name, res.frames, s.report.keysAfter)
+    if s.report and #s.report.unmapped > 0 then
+      msg = msg .. string.format(" %d rig bone(s) not animated.", #s.report.unmapped)
+    end
+    status(msg)
+    s.info2 = msg
+  end
+
+  ---------------------------------------------------------------- dialog
+  -- Wraps a callback so a failure shows the full error instead of a
+  -- one-line console message.
+  local function guard(fn)
+    return function(...)
+      local ok, err = xpcall(fn, debug.traceback or tostring, ...)
+      if not ok then showError(err) end
+    end
+  end
+
+  local closed = false
+  local function closeAll()
+    if closed then return end
+    closed = true
+    stopPlay()
+    if mdlg then
+      local m = mdlg
+      mdlg = nil
+      pcall(function() m:close() end)
+    end
+    if ctx.onclose then ctx.onclose() end
+  end
+
+  ---------------------------------------------------------- window layout
+  -- One owner-drawn canvas the size of the main PixelBone window (same sizing
+  -- rule), so it fits wherever the main window fits. Left: scrolling controls.
+  -- Right: preview + frame strip + action bar. Text input goes through short
+  -- native dialogs, exactly like the main window does.
+  local function workspaceSize()
+    local w, h = 980, 600
+    pcall(function()
+      local b = app.window and app.window.bounds
+      if b and b.width and b.height then
+        local sc = math.max(1, tonumber(app.uiScale) or 1)
+        w = math.max(560, math.min(1020, math.floor((b.width - 145) / sc)))
+        h = math.max(330, math.min(625, math.floor((b.height - 145) / sc)))
+      end
+    end)
+    return w, h
+  end
+  local UI_W, UI_H = workspaceSize()
+  local LEFT_W = math.max(240, math.floor(UI_W * 0.335))
+  local BAR_H = 64
+  local PH = UI_H - BAR_H
+  local RX = LEFT_W + 1
+  local RW = UI_W - RX
+  local PAD, ROW = 8, 26
+  local PW = LEFT_W - 2 * PAD
+
+  local function addHit(id, x, y, w, h, fn, kind, extra)
+    local r = { id = id, x = x, y = y, w = w, h = h, fn = fn, kind = kind, extra = extra }
+    -- Left-panel controls scrolled out of view are not clickable.
+    if x < LEFT_W and (y + h <= 0 or y >= UI_H) then return end
+    s.hits[#s.hits + 1] = r
+    s.rects[id] = r
+  end
+
+  local function text(gc, t, x, y, color)
+    gc.color = color or COL.text
+    gc:fillText(tostring(t), math.floor(x), math.floor(y))
+  end
+
+  wrap = function(t, width)
+    local per = math.max(8, math.floor(width / 7))
+    local out = {}
+    for para in tostring(t or ""):gmatch("[^\n]+") do
+      local line_ = ""
+      for word in para:gmatch("%S+") do
+        if #line_ > 0 and #line_ + 1 + #word > per then
+          out[#out + 1] = line_
+          line_ = word
+        else
+          line_ = (#line_ > 0) and (line_ .. " " .. word) or word
+        end
+      end
+      if #line_ > 0 then out[#out + 1] = line_ end
+    end
+    return out
+  end
+
+  local function short(t, width)
+    t = tostring(t or "")
+    local n = math.max(4, math.floor(width / 7))
+    if #t > n then return "..." .. t:sub(#t - n + 4) end
+    return t
+  end
+
+  local function button(gc, id, label, x, y, w, h, fn, active)
+    gc.color = active and COL.cur or COL.cell
+    gc:fillRect(Rectangle(x, y, w, h))
+    gc.color = COL.border
+    gc.strokeWidth = 1
+    gc:strokeRect(Rectangle(x, y, w, h))
+    text(gc, label, x + math.max(4, math.floor((w - #label * 7) / 2)), y + math.floor((h - 11) / 2))
+    addHit(id, x, y, w, h, fn, "button")
+  end
+
+  local function checkbox(gc, id, label, x, y, on, fn)
+    gc.color = on and COL.cur or COL.cell
+    gc:fillRect(Rectangle(x, y + 5, 12, 12))
+    gc.color = COL.border
+    gc.strokeWidth = 1
+    gc:strokeRect(Rectangle(x, y + 5, 12, 12))
+    text(gc, label, x + 20, y + 5)
+    addHit(id, x, y, 20 + #label * 7 + 4, ROW - 4, fn, "check")
+  end
+
+  local function slider(gc, id, x, y, w, lo, hi, val)
+    gc.color = COL.cell
+    gc:fillRect(Rectangle(x, y + 8, w, 5))
+    local t = (val - lo) / (hi - lo)
+    local hx = x + math.floor(t * (w - 8))
+    gc.color = COL.cur
+    gc:fillRect(Rectangle(x, y + 8, math.max(0, hx - x), 5))
+    gc.color = COL.text
+    gc:fillRect(Rectangle(hx, y + 3, 8, 15))
+    addHit(id, x, y, w, 20, nil, "slider", { lo = lo, hi = hi })
+  end
+
+  local function promptNumber(title, initial, cb)
+    local ed = Dialog{ title = "PixRig Import - " .. title }
+    if not ed then status("Native input dialog is not available."); return end
+    ed:number{ id = "value", text = tostring(initial), decimals = 0 }
+    ed:button{ text = "Apply", onclick = function()
+      local v = tonumber(ed.data.value)
+      ed:close()
+      if v then guard(cb)(v) end
+    end }
+    ed:button{ text = "Cancel", onclick = function() ed:close() end }
+    ed:show{ wait = false }
+  end
+
+  local function promptText(title, initial, cb)
+    local ed = Dialog{ title = "PixRig Import - " .. title }
+    if not ed then status("Native input dialog is not available."); return end
+    ed:entry{ id = "value", text = tostring(initial or "") }
+    ed:button{ text = "Apply", onclick = function()
+      local v = ed.data.value
+      ed:close()
+      guard(cb)(v)
+    end }
+    ed:button{ text = "Cancel", onclick = function() ed:close() end }
+    ed:show{ wait = false }
+  end
+
+  -- [-] value [+] row; clicking the value types an exact number.
+  local function stepper(gc, id, label, x, y, w, val, lo, hi, set)
+    text(gc, label, x, y + 6)
+    local bw, vw = 24, 54
+    local px = x + w - bw
+    local vx = px - vw - 2
+    local mx = vx - bw - 2
+    button(gc, id .. "-", "-", mx, y + 1, bw, ROW - 4, function() set(clamp(val - 1, lo, hi)) end)
+    gc.color = COL.panel
+    gc:fillRect(Rectangle(vx, y + 1, vw, ROW - 4))
+    local vs = tostring(math.floor(val))
+    text(gc, vs, vx + math.max(3, math.floor((vw - #vs * 7) / 2)), y + 6)
+    addHit(id, vx, y + 1, vw, ROW - 4, function()
+      promptNumber(label, math.floor(val), function(v) set(clamp(math.floor(v), lo, hi)) end)
+    end, "button")
+    button(gc, id .. "+", "+", px, y + 1, bw, ROW - 4, function() set(clamp(val + 1, lo, hi)) end)
+  end
+
+  ------------------------------------------------------------- actions
+  local function setU(key, v)
+    s.u[key] = v
+    changed()
+  end
+
+  local function setFps(v)
+    v = clamp(math.floor(v), 1, 60)
+    if v ~= s.p.fps then
+      s.u.fps, s.p.fps = v, v
+      if s.clip then buildClip() else repaint() end
+    else
+      s.u.fps = v
+      repaint()
+    end
+  end
+
+  local function pickFile()
+    local fd = Dialog{ title = "PixRig Import - Open GLB" }
+    if not fd then status("Native file dialog is not available."); return end
+    fd:file{ id = "file", title = "Open GLB animation", open = true,
+             filename = s.u.file or "", filetypes = { "glb" } }
+    fd:button{ id = "fileload", text = "Load", onclick = function()
+      s.u.file = fd.data.file or ""
+      fd:close()
+      guard(loadFile)()
+      repaint()
+    end }
+    fd:button{ text = "Cancel", onclick = function() fd:close() end }
+    fd:show{ wait = false }
+  end
+
+  local function cycleClip(delta)
+    local labels = s.u.clipLabels
+    if not s.doc or #labels < 2 then return end
+    local idx = 1
+    for i, l in ipairs(labels) do if l == s.u.clipLabel then idx = i end end
+    idx = ((idx - 1 + delta) % #labels) + 1
+    s.u.clipLabel = labels[idx]
+    local ai = s.clipByLabel[s.u.clipLabel]
+    if ai and ai ~= s.animIdx then
+      s.animIdx = ai
+      buildClip()
+    end
+    repaint()
+  end
+
+  --------------------------------------------------------------- painting
+  local function paintLeft(gc)
+    gc.color = COL.side
+    gc:fillRect(Rectangle(0, 0, LEFT_W, UI_H))
+    local x, y = PAD, PAD - s.scroll
+    local function section(title)
+      text(gc, title, x, y + 2, COL.quiet)
+      gc.color = COL.border
+      gc:fillRect(Rectangle(x + #title * 7 + 6, y + 8, PW - #title * 7 - 6, 1))
+      y = y + 20
+    end
+    local u, p = s.u, s.p
+
+    section("File")
+    button(gc, "choose", "Choose GLB file...", x, y, PW, ROW - 2, guard(pickFile))
+    y = y + ROW
+    local fname = (u.file ~= "" and u.file:match("[^/\\]+$")) or "no file loaded"
+    text(gc, short(fname, PW), x, y, COL.quiet)
+    y = y + 16
+    for i, l in ipairs(wrap(s.info1, PW)) do
+      if i <= 3 then text(gc, l, x, y, COL.quiet); y = y + 14 end
+    end
+    y = y + 6
+
+    section("Clip")
+    if #u.clipLabels > 0 then
+      button(gc, "clip-", "<", x, y, 24, ROW - 2, guard(function() cycleClip(-1) end))
+      button(gc, "clip+", ">", x + PW - 24, y, 24, ROW - 2, guard(function() cycleClip(1) end))
+      text(gc, short(u.clipLabel or "", PW - 64), x + 32, y + 6)
+    else
+      text(gc, "(load a file first)", x, y + 6, COL.quiet)
+    end
+    y = y + ROW
+    stepper(gc, "fps", "FPS", x, y, PW, u.fps, 1, 60, guard(setFps))
+    y = y + ROW
+    checkbox(gc, "hrest", "Height from rest pose", x, y, u.hrest, guard(function()
+      s.u.hrest = not s.u.hrest
+      readParams()
+      buildClip()
+    end))
+    y = y + ROW + 4
+
+    section("Camera (changes the 2D result)")
+    text(gc, string.format("Yaw %d  (%s)", p.yaw, Retarget.yawLabel(p.yaw)), x, y)
+    y = y + 15
+    slider(gc, "yaw", x, y, PW, -180, 180, p.yaw)
+    y = y + 20
+    text(gc, "-90 Left | 0 Front | +90 Right | 180 Back", x, y, COL.quiet)
+    y = y + 15
+    text(gc, string.format("Pitch %d  (+ = from above, 0..35 is best)", p.pitch), x, y)
+    y = y + 15
+    slider(gc, "pitch", x, y, PW, -60, 60, p.pitch)
+    y = y + 20
+    text(gc, string.format("Roll %d", p.roll), x, y)
+    y = y + 15
+    slider(gc, "roll", x, y, PW, -30, 30, p.roll)
+    y = y + 22
+    checkbox(gc, "flip", "Flip horizontally", x, y, u.flip, guard(function() setU("flip", not s.u.flip) end))
+    y = y + ROW
+    checkbox(gc, "kh", "Keep height (no squash by pitch)", x, y, u.kh ~= false, guard(function() setU("kh", not (s.u.kh ~= false)) end))
+    y = y + ROW
+
+    stepper(gc, "scale", "Scale (px)", x, y, PW, u.scale, 1, 4096, guard(function(v) setU("scale", v) end))
+    y = y + ROW
+    button(gc, "fit", "Fit to rig height", x, y, PW, ROW - 2, guard(function()
+      s.u.scale = Retarget.fitScale(rig)
+      changed()
+    end))
+    y = y + ROW + 6
+
+    section("Retarget")
+    button(gc, "mode", "Mode: " .. u.mode, x, y, PW, ROW - 2, guard(function()
+      setU("mode", (s.u.mode == "Absolute") and "Relative to 3D rest pose" or "Absolute")
+    end))
+    y = y + ROW
+    checkbox(gc, "keep", "Keep every frame", x, y, u.keep, guard(function() setU("keep", not s.u.keep) end))
+    y = y + ROW
+    local nmax = s.clip and s.clip.frames or 1
+    stepper(gc, "first", "Frames from", x, y, PW, u.first, 1, nmax, guard(function(v) setU("first", v) end))
+    y = y + ROW
+    stepper(gc, "last", "to", x, y, PW, u.last, 1, nmax, guard(function(v) setU("last", v) end))
+    y = y + ROW
+    local half = math.floor((PW - 6) / 2)
+    button(gc, "automap", "Auto-map bones", x, y, half, ROW - 2, guard(function()
+      readParams(); autoMap(); s.dirty = true; updateLabels(); repaint()
+    end))
+    button(gc, "mapping", "Mapping...", x + half + 6, y, half, ROW - 2, guard(openMapping))
+    y = y + ROW + 4
+    for i, l in ipairs(wrap(s.info2, PW)) do
+      if i <= 4 then text(gc, l, x, y, COL.quiet); y = y + 14 end
+    end
+    if Retarget.isFrontBack(p.yaw) then
+      y = y + 4
+      for _, l in ipairs(wrap("Front/back view: the stride runs along the camera, so bone angles barely change. Try Yaw 30-60 or 120-150.", PW)) do
+        text(gc, l, x, y, COL.quiet); y = y + 14
+      end
+    end
+    y = y + PAD
+
+    s.contentH = y + s.scroll
+    local maxScroll = math.max(0, s.contentH - UI_H)
+    if s.scroll > maxScroll then s.scroll = maxScroll end
+    if maxScroll > 0 then
+      local th = math.max(20, math.floor(UI_H * UI_H / s.contentH))
+      local ty = math.floor((UI_H - th) * s.scroll / maxScroll)
+      gc.color = COL.cell
+      gc:fillRect(Rectangle(LEFT_W - 4, ty, 3, th))
+    end
+    gc.color = COL.border
+    gc:fillRect(Rectangle(LEFT_W - 1, 0, 1, UI_H))
+  end
+
+  local function paintBar(gc)
+    local y = PH
+    gc.color = COL.side
+    gc:fillRect(Rectangle(RX, y, RW, BAR_H))
+    local x = RX + PAD
+    local by = y + 6
+    button(gc, "play", s.playing and "Stop" or "Play", x, by, 70, ROW - 2, guard(function()
+      if s.playing then stopPlay() else startPlay() end
+      repaint()
+    end), s.playing)
+    local closeW, impW = 70, 150
+    local nx = x + 70 + 8
+    local nw = RW - PAD * 2 - 70 - closeW - impW - 24
+    gc.color = COL.panel
+    gc:fillRect(Rectangle(nx, by, nw, ROW - 2))
+    gc.color = COL.border
+    gc:strokeRect(Rectangle(nx, by, nw, ROW - 2))
+    local nm = (s.u.name ~= "") and s.u.name or "name: auto (click to type)"
+    text(gc, short(nm, nw - 10), nx + 6, by + 6, (s.u.name ~= "") and COL.text or COL.quiet)
+    addHit("name", nx, by, nw, ROW - 2, guard(function()
+      promptText("Animation name", s.u.name, function(v) s.u.name = tostring(v or ""); repaint() end)
+    end), "button")
+    button(gc, "import", "Import as animation", nx + nw + 8, by, impW, ROW - 2, guard(doImport))
+    button(gc, "close", "Close", nx + nw + 8 + impW + 8, by, closeW, ROW - 2, function() dlg:close() end)
+    local hint = "Empty name = \"<clip> (yaw N)\". Import adds a new animation; Undo removes it."
+    text(gc, short(hint, RW - 2 * PAD), x, y + 38, COL.quiet)
+  end
+
+  local function onpaint(ev)
+    local ok, err = pcall(function()
+      if s.dirty then recompute() end
+      local gc = ev.context
+      s.hits, s.rects = {}, {}
+      gc.color = COL.bg
+      gc:fillRect(Rectangle(0, 0, gc.width, gc.height))
+      local half = math.floor(RW / 2)
+      gc.color = COL.panel
+      gc:fillRect(Rectangle(RX, 0, half - 2, PH - STRIP_H))
+      gc:fillRect(Rectangle(RX + half + 2, 0, RW - half - 2, PH - STRIP_H))
+      text(gc, "3D skeleton (this camera)", RX + 8, 6)
+      text(gc, "2D rig (retargeted)", RX + half + 10, 6)
+      paintSource(gc, RX, half, PH)
+      paintRig(gc, RX + half, RW - half, PH)
+      paintStrip(gc, RX, RW, PH)
+      paintBar(gc)
+      paintLeft(gc)
+    end)
+    if not ok and s.paintErr ~= tostring(err) then
+      s.paintErr = tostring(err)
+      showError(err)
+    end
+  end
+
+  ------------------------------------------------------------- mouse
+  local function hitAt(x, y)
+    for i = #s.hits, 1, -1 do
+      local r = s.hits[i]
+      if x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h then return r end
+    end
+  end
+
+  local function dragSlider(r, x)
+    local lo, hi = r.extra.lo, r.extra.hi
+    local t = clamp((x - r.x - 4) / math.max(1, r.w - 8), 0, 1)
+    s.u[r.id] = math.floor(lo + t * (hi - lo) + 0.5)
+    changed()
+  end
+
+  local function mousedown(ev)
+    if ev.button ~= nil and MouseButton and ev.button ~= MouseButton.LEFT then return end
+    if ev.x >= RX and ev.y >= PH - STRIP_H and ev.y < PH then
+      s.scrub = true
+      scrubTo(ev.x - RX, RW)
+      return
+    end
+    local r = hitAt(ev.x, ev.y)
+    if not r then return end
+    if r.kind == "slider" then
+      s.drag = r
+      dragSlider(r, ev.x)
+    elseif r.fn then
+      r.fn()
+    end
+  end
+
+  local function mousemove(ev)
+    if s.drag then dragSlider(s.drag, ev.x)
+    elseif s.scrub then scrubTo(ev.x - RX, RW) end
+  end
+
+  local function mouseup()
+    s.drag, s.scrub = nil, false
+  end
+
+  local function wheel(ev)
+    if ev.x ~= nil and ev.x >= LEFT_W then return end
+    local maxScroll = math.max(0, s.contentH - UI_H)
+    local d = ((tonumber(ev.deltaY) or 0) > 0) and 30 or -30
+    s.scroll = clamp(s.scroll + d, 0, maxScroll)
+    repaint()
+  end
+
+  dlg = Dialog{ title = "PixRig Import (3D animation)", onclose = closeAll }
+  if not dlg then
+    app.alert("PixRig Import needs the Aseprite GUI.")
+    return nil
+  end
+  dlg:canvas{ id = "pv", width = UI_W, height = UI_H, onpaint = onpaint,
+    onmousedown = guard(mousedown), onmousemove = guard(mousemove), onmouseup = guard(mouseup),
+    onwheel = guard(wheel) }
+  dlg:show{ wait = false }
+
+  return {
+    close = function() if dlg then pcall(function() dlg:close() end) end end,
+    state = s,                                   -- exposed for the test harness
+    rect = function(id) return s.rects[id] end,
+  }
+end
+
+return M
+
+end
+
 __loaders["pixrig.rig"] = function(require)
 -- Rig model. Pure Lua (no Aseprite API) so it can be tested with any interpreter.
 --
@@ -235,6 +2330,7 @@ function Rig:toTable()
     defaultRadius = self.defaultRadius, outline = self.outline, outlineColor = self.outlineColor,
     anims = self.anims, nextAnimId = self.nextAnimId, activeAnim = self.activeAnim,
     iks = self.iks, nextIkId = self.nextIkId, assembly = self.assembly,
+    bindPlus = self.bindPlus,
   })
 end
 
@@ -277,6 +2373,7 @@ function Rig.fromTable(t)
       id = a.id, name = a.name or ("Anim " .. tostring(a.id)),
       frames = a.frames or 8, fps = a.fps or 12, interp = a.interp or "linear",
       keys = copy(a.keys or {}),
+      ikKeys = type(a.ikKeys) == "table" and copy(a.ikKeys) or nil, -- 0.9.3: keyed IK bend side
     }
     if a.id > maxAid then maxAid = a.id end
   end
@@ -311,6 +2408,9 @@ function Rig.fromTable(t)
       }
     end
   end
+
+  -- Optional since 0.9.1 (Binding+); absent in old projects = classic binding.
+  if type(t.bindPlus) == "table" then r.bindPlus = t.bindPlus end
 
   local maxId = 0
   for _, b in ipairs(t.bones or {}) do
@@ -1024,6 +3124,42 @@ local function jointRotations(chain, P, pa)
   return rots
 end
 
+-- Keyed IK bend side (0.9.3). anim.ikKeys["<ikId>"]["<frame>"] = { bend = +-1 };
+-- a key holds until the next key. Without keys (or in Rest / Assembly, anim=nil)
+-- the static ik.bend applies, exactly as before.
+function Rig:ikBendAt(anim, ik, frame)
+  local ks = anim and anim.ikKeys and anim.ikKeys[tostring(ik.id)]
+  if ks and frame then
+    local best, bend
+    for f, v in pairs(ks) do
+      local n = tonumber(f)
+      if n and n <= frame and (not best or n > best) then best, bend = n, v.bend end
+    end
+    if best then return (bend and bend < 0) and -1 or 1 end
+  end
+  return (ik.bend and ik.bend < 0) and -1 or 1
+end
+
+function Rig:setIKBendKey(anim, ik, frame, bend)
+  anim.ikKeys = anim.ikKeys or {}
+  local id = tostring(ik.id)
+  anim.ikKeys[id] = anim.ikKeys[id] or {}
+  anim.ikKeys[id][string.format("%d", frame)] = { bend = (bend and bend < 0) and -1 or 1 }
+  self:touch()
+end
+
+function Rig:clearIKBendKey(anim, ik, frame)
+  local ks = anim.ikKeys and anim.ikKeys[tostring(ik.id)]
+  if ks and ks[string.format("%d", frame)] then
+    ks[string.format("%d", frame)] = nil
+    if next(ks) == nil then anim.ikKeys[tostring(ik.id)] = nil end
+    if next(anim.ikKeys) == nil then anim.ikKeys = nil end
+    self:touch()
+    return true
+  end
+  return false
+end
+
 -- Posed copy of every bone (same order as self.bones) at a frame, plus the
 -- transform of each bone by id. Forward kinematics, then the IK constraints in
 -- order: each one bends its chain towards its target bone, blended with the FK
@@ -1053,7 +3189,7 @@ function Rig:pose(anim, frame, noIK)
   for _, a in ipairs(active) do
     local chain, tb = a.chain, a.target
     local gx, gy = apply(T[tb.id], tb.ax, tb.ay)
-    local P = ikJoints(chain, T, gx, gy, a.ik.bend)
+    local P = ikJoints(chain, T, gx, gy, self:ikBendAt(anim, a.ik, frame))
     if P then
       local pt = (chain[1].parent ~= 0) and T[chain[1].parent] or nil
       local pa = pt and math.atan(pt.s, pt.c) or 0
@@ -1641,6 +3777,314 @@ return P
 
 end
 
+__loaders["pixrig.bind_ext"] = function(require)
+-- Binding+ (0.9.1): opt-in improvements for 'nearest bone' pixel binding.
+-- Lives on top of binding.lua; with rig.bindPlus == nil nothing here runs and
+-- binding behaves exactly as in 0.9.0.  Never edits Paint Sheet cels.
+--
+--   1. Surface distance: distance to the capsule surface (axis distance minus
+--      the interpolated radius), so a thick upper arm and a thin forearm meet
+--      at a fair border.
+--   2. Deterministic ties: equal scores go to the lower bone id, no flicker.
+--   3. Small details stay whole: a connected same-colour region of at most
+--      `region` pixels (eye, button) is bound to one bone (majority vote).
+--   4. Border smoothing: a lone pixel surrounded by another bone's pixels
+--      joins that bone (removes single-pixel speckles on stair-step borders).
+--   5. Lock: snapshot of bone geometry used for the assignment only, so moving
+--      bones in Rest afterwards does not re-assign painted pixels.
+--   6. Gap closing (0.9.4, render-time, never touches Paint Sheet cels):
+--      a. heal: an empty pixel squeezed between two filled pixels (left/right
+--         or up/down) or open on one side only is a rotation hole; it takes
+--         the neighbours' colour. Two UNRELATED bones are never fused: a 1 px
+--         gap between an arm and the torso stays.
+--      b. bridge: between two bones that are parent/child, an empty gap of up
+--         to `bridge` px is filled from the nearer side. This stands in for
+--         the round joint cap a capsule has and closes the wedge at a bend.
+local X = {}
+
+X.defaults = { enabled = true, smooth = true, region = 16, heal = true, bridge = 2 }
+
+function X.options(rig)
+  local o = rig and rig.bindPlus
+  if type(o) ~= "table" or o.enabled == false then return nil end
+  return o
+end
+
+function X.lockGeometry(rig)
+  local lock = {}
+  for _, b in ipairs(rig.bones) do
+    lock[tostring(b.id)] = { ax = b.ax, ay = b.ay, bx = b.bx, by = b.by, ra = b.ra or 0, rb = b.rb or 0 }
+  end
+  return lock
+end
+
+local function geom(b, lock)
+  local g = lock and lock[tostring(b.id)]
+  if g then return g end
+  return { ax = b.ax, ay = b.ay, bx = b.bx, by = b.by, ra = b.ra or 0, rb = b.rb or 0 }
+end
+
+-- Score = distance to capsule surface (lower is better; may be negative).
+local function score(x, y, g)
+  local dx, dy = g.bx - g.ax, g.by - g.ay
+  local len = dx * dx + dy * dy
+  local t = 0
+  if len > 1e-9 then t = math.max(0, math.min(1, ((x - g.ax) * dx + (y - g.ay) * dy) / len)) end
+  local px, py = g.ax + t * dx, g.ay + t * dy
+  local d = math.sqrt((x - px) ^ 2 + (y - py) ^ 2)
+  return d - (g.ra + (g.rb - g.ra) * t)
+end
+
+function X.pick(x, y, bones, lock)
+  local winner, best = nil, math.huge
+  for _, b in ipairs(bones) do
+    local s = score(x, y, geom(b, lock))
+    if s < best - 1e-9 or (math.abs(s - best) <= 1e-9 and winner and b.id < winner.id) then
+      best, winner = s, b
+    end
+  end
+  return winner
+end
+
+-- One pass against single-pixel speckles: a pixel with no same-bone 4-neighbour
+-- whose (>=3) other neighbours agree on one bone joins that bone.
+function X.smoothPass(assign, w)
+  local changes = {}
+  for k, own in pairs(assign) do
+    local cx = k % w
+    local cy = (k - cx) // w
+    local nbs = { cx > 0 and k - 1, cx < w - 1 and k + 1, cy > 0 and k - w, k + w }
+    local counts, same, total = {}, 0, 0
+    for i = 1, 4 do
+      local n = nbs[i]
+      local nb = n and assign[n]
+      if nb then
+        total = total + 1
+        counts[nb.id] = (counts[nb.id] or 0) + 1
+        if nb.id == own.id then same = same + 1 end
+      end
+    end
+    if same == 0 and total >= 3 then
+      for id, c in pairs(counts) do
+        if c >= 3 then
+          for i = 1, 4 do
+            local n = nbs[i]
+            if n and assign[n] and assign[n].id == id then changes[k] = assign[n]; break end
+          end
+        end
+      end
+    end
+  end
+  for k, b in pairs(changes) do assign[k] = b end
+end
+
+-- Returns assign[y*w+x] = bone for every opaque pixel of the image.
+function X.assign(im, pos, bones, opts)
+  local pc = app.pixelColor
+  local w, h = im.width, im.height
+  local lock = opts and opts.lock
+  local assign, opaque = {}, {}
+  for y = 0, h - 1 do
+    for x = 0, w - 1 do
+      local c = im:getPixel(x, y)
+      if pc.rgbaA(c) > 0 then
+        local k = y * w + x
+        opaque[k] = c
+        assign[k] = X.pick(x + pos.x + 0.5, y + pos.y + 0.5, bones, lock)
+      end
+    end
+  end
+
+  -- Small same-colour regions stay whole.
+  local maxRegion = tonumber(opts and opts.region) or X.defaults.region
+  if maxRegion > 1 then
+    local seen = {}
+    for y = 0, h - 1 do
+      for x = 0, w - 1 do
+        local k0 = y * w + x
+        if opaque[k0] and not seen[k0] then
+          local col, stack, cells = opaque[k0], { k0 }, {}
+          seen[k0] = true
+          local over = false
+          while #stack > 0 do
+            local k = table.remove(stack)
+            cells[#cells + 1] = k
+            if #cells > maxRegion then over = true end
+            local cx = k % w
+            local cy = (k - cx) // w
+            local nb = { cx > 0 and k - 1, cx < w - 1 and k + 1, cy > 0 and k - w, cy < h - 1 and k + w }
+            for i = 1, 4 do
+              local n = nb[i]
+              if n and opaque[n] == col and not seen[n] then seen[n] = true; stack[#stack + 1] = n end
+            end
+          end
+          if not over and #cells > 1 then
+            local votes, win, best = {}, nil, 0
+            for _, k in ipairs(cells) do
+              local b = assign[k]
+              votes[b.id] = (votes[b.id] or 0) + 1
+            end
+            for _, k in ipairs(cells) do
+              local b = assign[k]
+              local v = votes[b.id]
+              if v > best or (v == best and win and b.id < win.id) then best, win = v, b end
+            end
+            for _, k in ipairs(cells) do assign[k] = win end
+          end
+        end
+      end
+    end
+  end
+
+  if not opts or opts.smooth ~= false then X.smoothPass(assign,w) end
+  return assign
+end
+
+-- ---------------------------------------------------------------------------
+-- Gap closing on a rendered group image.
+--   im   : Image already containing the posed artwork
+--   own  : own[y*w+x] = bone id that painted the pixel (nil = empty)
+--   post : { heal = bool|nil, bridge = int|nil, linked = {[a]={[b]=true}} }
+-- Fills are computed from a snapshot and applied together (no directional bias).
+local AXES = { { -1, 0, 1, 0 }, { 0, -1, 0, 1 }, { -1, -1, 1, 1 }, { -1, 1, 1, -1 } }
+
+local function related(post, a, b)
+  if a == b then return true end
+  local l = post.linked
+  return l and l[a] and l[a][b] or false
+end
+
+local function bounds(own, w)
+  local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+  for k in pairs(own) do
+    local x = k % w
+    local y = (k - x) // w
+    if x < x0 then x0 = x end
+    if x > x1 then x1 = x end
+    if y < y0 then y0 = y end
+    if y > y1 then y1 = y end
+  end
+  return x0, y0, x1, y1
+end
+
+local function applyFills(im, own, fills)
+  for k, f in pairs(fills) do
+    local x = k % im.width
+    local y = (k - x) // im.width
+    im:putPixel(x, y, f.color)
+    own[k] = f.owner
+  end
+end
+
+function X.healHoles(im, own, w, h, post)
+  local x0, y0, x1, y1 = bounds(own, w)
+  if x0 == math.huge then return 0 end
+  local total = 0
+  for _ = 1, 2 do
+    local fills, n = {}, 0
+    for y = math.max(0, y0 - 1), math.min(h - 1, y1 + 1) do
+      for x = math.max(0, x0 - 1), math.min(w - 1, x1 + 1) do
+        local k = y * w + x
+        if not own[k] then
+          local L = x > 0 and own[k - 1] or nil
+          local R = x < w - 1 and own[k + 1] or nil
+          local U = y > 0 and own[k - w] or nil
+          local D = y < h - 1 and own[k + w] or nil
+          local cnt = (L and 1 or 0) + (R and 1 or 0) + (U and 1 or 0) + (D and 1 or 0)
+          local ok = false
+          if L and R and related(post, L, R) then ok = true end
+          if U and D and related(post, U, D) then ok = true end
+          if cnt >= 3 then ok = true end
+          if ok then
+            local srcs = {}
+            if L then srcs[#srcs + 1] = k - 1 end
+            if R then srcs[#srcs + 1] = k + 1 end
+            if U then srcs[#srcs + 1] = k - w end
+            if D then srcs[#srcs + 1] = k + w end
+            local votes, best, pick = {}, 0, nil
+            for _, s in ipairs(srcs) do
+              local sx = s % w
+              local c = im:getPixel(sx, (s - sx) // w)
+              votes[c] = (votes[c] or 0) + 1
+              if votes[c] > best then best, pick = votes[c], s end
+            end
+            local px = pick % w
+            fills[k] = { color = im:getPixel(px, (pick - px) // w), owner = own[pick] }
+            n = n + 1
+          end
+        end
+      end
+    end
+    if n == 0 then break end
+    applyFills(im, own, fills)
+    total = total + n
+  end
+  return total
+end
+
+function X.bridgeJoints(im, own, w, h, post, bridge)
+  if bridge < 1 or not post.linked then return 0 end
+  local x0, y0, x1, y1 = bounds(own, w)
+  if x0 == math.huge then return 0 end
+  local fills, n = {}, 0
+  for y = math.max(0, y0 - bridge), math.min(h - 1, y1 + bridge) do
+    for x = math.max(0, x0 - bridge), math.min(w - 1, x1 + bridge) do
+      local k = y * w + x
+      if not own[k] then
+        for _, ax in ipairs(AXES) do
+          local na, nb, ka, kb
+          for s = 1, bridge do
+            local qx, qy = x + ax[1] * s, y + ax[2] * s
+            if qx < 0 or qy < 0 or qx >= w or qy >= h then break end
+            local kk = qy * w + qx
+            if own[kk] then na, ka = s, kk; break end
+          end
+          for s = 1, bridge do
+            local qx, qy = x + ax[3] * s, y + ax[4] * s
+            if qx < 0 or qy < 0 or qx >= w or qy >= h then break end
+            local kk = qy * w + qx
+            if own[kk] then nb, kb = s, kk; break end
+          end
+          if ka and kb and own[ka] ~= own[kb] and related(post, own[ka], own[kb]) then
+            local src = (na <= nb) and ka or kb
+            local sx = src % w
+            fills[k] = { color = im:getPixel(sx, (src - sx) // w), owner = own[src] }
+            n = n + 1
+            break
+          end
+        end
+      end
+    end
+  end
+  applyFills(im, own, fills)
+  return n
+end
+
+-- Options object stored on a prepared group (nil when Binding+ is off).
+function X.postOptions(plus, linked)
+  if not plus then return nil end
+  local bridge = tonumber(plus.bridge)
+  if bridge == nil then bridge = X.defaults.bridge end
+  bridge = math.max(0, math.min(6, math.floor(bridge)))
+  local heal = plus.heal ~= false
+  if not heal and bridge == 0 then return nil end
+  return { heal = heal, bridge = bridge, linked = linked }
+end
+
+function X.closeGaps(im, own, w, h, post)
+  if not post or not next(own) then return 0 end
+  local n = 0
+  -- Bridge first so a joint gap is closed from real bone pixels, then heal the
+  -- speckles that rotation leaves inside each piece.
+  if (post.bridge or 0) > 0 then n = n + X.bridgeJoints(im, own, w, h, post, post.bridge) end
+  if post.heal ~= false then n = n + X.healHoles(im, own, w, h, post) end
+  return n
+end
+
+return X
+
+end
+
 __loaders["pixrig.binding"] = function(require)
 -- Paint Sheet artwork binder for 0.8.
 -- Each source layer stays editable in Aseprite; tags determine its binding:
@@ -1649,6 +4093,7 @@ __loaders["pixrig.binding"] = function(require)
 -- Nested groups may carry '[bone group N]' to let children keep simple names.
 -- Never edits existing cels. Rebuilds binding from current frame-1 artwork.
 local B = {}
+local Ext = require("pixrig.bind_ext")
 
 local function groupId(name)
   return tonumber((name or ''):match('%[bone group (%d+)%]$'))
@@ -1778,16 +4223,18 @@ function B.prepare(sprite, rig)
       if b.group==gid then bones[#bones+1]=b; byId[b.id]=b end
     end
     if #bones>0 then
+      local plus=Ext.options(rig) -- nil unless Binding+ is switched on
       local bound={layers={}}
       for _,src in ipairs(group.layers) do
         local one={order={},byBone={},opacity=src.opacity}
         local im,pos=src.image,src.position
+        local assign=(plus and not src.bone) and Ext.assign(im,pos,bones,plus) or nil
         for y=0,im.height-1 do
           for x=0,im.width-1 do
             local color=im:getPixel(x,y)
             if app.pixelColor.rgbaA(color)>0 then
               local wx,wy=x+pos.x,y+pos.y
-              local b=(src.bone and byId[src.bone]) or nearest(wx+0.5,wy+0.5,bones)
+              local b=(src.bone and byId[src.bone]) or (assign and assign[y*im.width+x]) or nearest(wx+0.5,wy+0.5,bones)
               if b then
                 local e=one.byBone[b.id]
                 if not e then
@@ -1813,6 +4260,17 @@ function B.prepare(sprite, rig)
         -- The single-layer fields are retained for 0.7 code/tests.
         bound.byBone=bound.layers[1].byBone
         bound.order=bound.layers[1].order
+        if plus then
+          local linked={}
+          for _,b in ipairs(bones) do
+            local par=b.parent and byId[b.parent]
+            if par then
+              linked[b.id]=linked[b.id] or {}; linked[par.id]=linked[par.id] or {}
+              linked[b.id][par.id]=true; linked[par.id][b.id]=true
+            end
+          end
+          bound.post=Ext.postOptions(plus,linked)
+        end
         result[gid]=bound
       end
     end
@@ -1824,6 +4282,7 @@ function B.render(prepared,transforms,w,h)
   local result={}
   for gid,bound in pairs(prepared) do
     local im=Image(w,h)
+    local own=bound.post and {} or nil
     local entries=bound.layers or {bound}
     -- Respect Aseprite source-layer order: the later layer paints on top.
     for _,layer in ipairs(entries) do
@@ -1847,12 +4306,16 @@ function B.render(prepared,transforms,w,h)
               local sx=math.floor(t.c*dx+t.s*dy)
               local sy=math.floor(-t.s*dx+t.c*dy)
               local color=e.map[(sy+4096)*8192+(sx+4096)]
-              if color then blend(im,x,y,color,layer.opacity) end
+              if color then
+                blend(im,x,y,color,layer.opacity)
+                if own and srcAlpha(color,layer.opacity)>0 then own[y*w+x]=id end
+              end
             end
           end
         end
       end
     end
+    if own then Ext.closeGaps(im,own,w,h,bound.post) end
     result[gid]=im
   end
   return result
@@ -1946,7 +4409,27 @@ end
 __loaders["pixrig.templates"] = function(require)
 -- PixelBone v0.7 UI helper: add a small humanoid rest rig using the EXISTING
 -- Rig:addBone API. No new animation or persistence format is introduced.
+-- v0.9.6: bones are spread over skin groups (Torso, Legs, Arms, Head) instead
+-- of all landing in the single default group, so Auto Bone Binding and layer
+-- order can tell the body parts apart.
 local T = {}
+
+-- Bottom -> top order of the skin groups (export draws groups in list order).
+T.GROUPS = { "Torso", "Leg R", "Leg L", "Arm R", "Arm L", "Head" }
+
+-- Finds a group by name or creates it. A pristine default group "Body"
+-- (only that one, still unrenamed) is reused as "Torso" so no empty group stays.
+local function ensureGroups(rig)
+  local ids = {}
+  if #rig.groups == 1 and rig.groups[1].name == "Body" then
+    rig:renameGroup(rig.groups[1].id, T.GROUPS[1])
+  end
+  for _, name in ipairs(T.GROUPS) do
+    local g = rig:groupByName(name) or rig:addGroup(name)
+    ids[name] = g.id
+  end
+  return ids
+end
 
 function T.humanoid(rig, width, height)
   if #rig.bones ~= 0 then
@@ -1960,28 +4443,33 @@ function T.humanoid(rig, width, height)
   local function pt(dx,dy)
     return math.floor(cx+dx*scale)+0.5, math.floor(cy+dy*scale)+0.5
   end
-  local function bone(name, x1,y1,x2,y2,parent,connected)
+  local gids = ensureGroups(rig)
+  local prevActive = rig.activeGroup
+  local function bone(name, x1,y1,x2,y2,parent,connected,group)
     local ax,ay=pt(x1,y1)
     local bx,by=pt(x2,y2)
+    rig.activeGroup = gids[group]
     return rig:addBone(ax,ay,bx,by,parent and parent.id or 0,connected,name)
   end
 
   -- Suppress automatic mirroring while adding explicit _L/_R names.
   local mirroring = rig.mirror.enabled
   rig.mirror.enabled = false
-  local hips=bone("hips",0,1,0,-5)
-  local chest=bone("chest",0,-5,0,-17,hips,true)
-  local neck=bone("neck",0,-17,0,-20,chest,true)
-  bone("head",0,-20,0,-26,neck,true)
+  local hips=bone("hips",0,1,0,-5,nil,false,"Torso")
+  local chest=bone("chest",0,-5,0,-17,hips,true,"Torso")
+  local neck=bone("neck",0,-17,0,-20,chest,true,"Head")
+  bone("head",0,-20,0,-26,neck,true,"Head")
   for _,side in ipairs({ {"L",-1},{"R",1} }) do
     local s=side[2]
-    local upper=bone("upper_arm_"..side[1],2*s,-16,9*s,-12,chest,false)
-    local lower=bone("forearm_"..side[1],9*s,-12,15*s,-8,upper,true)
-    bone("hand_"..side[1],15*s,-8,17*s,-7,lower,true)
-    local thigh=bone("thigh_"..side[1],3*s,1,5*s,13,hips,false)
-    local shin=bone("shin_"..side[1],5*s,13,6*s,23,thigh,true)
-    bone("foot_"..side[1],6*s,23,10*s,24,shin,true)
+    local arm,leg="Arm "..side[1],"Leg "..side[1]
+    local upper=bone("upper_arm_"..side[1],2*s,-16,9*s,-12,chest,false,arm)
+    local lower=bone("forearm_"..side[1],9*s,-12,15*s,-8,upper,true,arm)
+    bone("hand_"..side[1],15*s,-8,17*s,-7,lower,true,arm)
+    local thigh=bone("thigh_"..side[1],3*s,1,5*s,13,hips,false,leg)
+    local shin=bone("shin_"..side[1],5*s,13,6*s,23,thigh,true,leg)
+    bone("foot_"..side[1],6*s,23,10*s,24,shin,true,leg)
   end
+  rig.activeGroup = rig:getGroup(prevActive) and prevActive or gids["Torso"]
   rig.mirror.axisX = width/2
   rig.mirror.enabled = mirroring
   rig:symmetrize()
@@ -2000,6 +4488,7 @@ local Rig = require("pixrig.rig")
 local Store = require("pixrig.store")
 local View = require("pixrig.view")
 local Skin = require("pixrig.skin")
+local ImportUI = require("pixrig.ui_import")
 local Export = require("pixrig.export")
 local Paint = require("pixrig.paint")
 local Binding = require("pixrig.binding")
@@ -2017,7 +4506,7 @@ local HINTS = {
   edit   = "Edit: drag a tip to move it, drag a bone's body to move it with its children.",
   link   = "Link: drag from a bone onto another bone to make it the parent (release on the tip to connect).",
   delete = "Delete: click a bone to delete it (children are kept).",
-  radius = "Radius: drag a joint outward or inward to change the skin thickness there.",
+  radius = "Radius: drag a joint or its ring outward to thicken the skin, inward (past the centre) to thin it.",
   pose   = "Rotate: drag a bone. Assemble = permanent setup; Animate = a key on this frame.",
   ik     = "IK: drag the ring on a hand or foot. With a controller (IK tab) this moves the controller; without one the limb is bent directly.",
   move   = "Move: drag a bone. Assemble changes the setup; Animate writes a frame key. Shift = whole character.",
@@ -2711,15 +5200,38 @@ function M.open()
       end
 
     elseif tool == "radius" then
-      if b and (part == "head" or part == "tail") then
-        st.sel = b.id
+      -- Grab either the joint itself or the edge of its current radius ring.
+      local bones = currentBones()
+      local best, bestPart, bestScore
+      for i = #bones, 1, -1 do
+        local cb = bones[i]
+        for _, p in ipairs({ "tail", "head" }) do
+          local jx, jy, cr = cb.bx, cb.by, cb.rb or 0
+          if p == "head" then jx, jy, cr = cb.ax, cb.ay, cb.ra or 0 end
+          local dist = math.sqrt((x - jx) ^ 2 + (y - jy) ^ 2)
+          local ring = math.abs(dist - cr)
+          local score
+          if dist <= tol then score = dist end
+          if ring <= tol and (not score or ring < score) then score = ring end
+          if score and (not bestScore or score < bestScore) then
+            best, bestPart, bestScore = cb, p, score
+          end
+        end
+      end
+      if best and bestPart then
+        st.sel = best.id
         syncSelection()
-        local jx, jy = b.ax, b.ay
-        local r0 = b.ra or 0
-        if part == "tail" then jx, jy, r0 = b.bx, b.by, (b.rb or 0) end
+        local rb = rig:get(best.id)
+        local jx, jy = best.ax, best.ay
+        local r0 = rb and rb.ra or 0
+        if bestPart == "tail" then jx, jy, r0 = best.bx, best.by, (rb and rb.rb or 0) end
+        local dx, dy = x - jx, y - jy
+        local dist0 = math.sqrt(dx * dx + dy * dy)
+        local dirx, diry = 1, 0
+        if dist0 > 1e-9 then dirx, diry = dx / dist0, dy / dist0 end
         st.drag = {
-          mode = "radius", boneId = b.id, part = part, r0 = r0,
-          dist0 = math.sqrt((x - jx) ^ 2 + (y - jy) ^ 2),
+          mode = "radius", boneId = best.id, part = bestPart, r0 = r0,
+          jx = jx, jy = jy, dirx = dirx, diry = diry, proj0 = dist0,
           snapshot = rig:snapshot(), moved = false,
         }
       end
@@ -2767,10 +5279,10 @@ function M.open()
       local b = rig:get(d.boneId)
       if b then
         local x, y = v:toRig(ev.x, ev.y)
-        local jx, jy = b.ax, b.ay
-        if d.part == "tail" then jx, jy = b.bx, b.by end
-        local dist = math.sqrt((x - jx) ^ 2 + (y - jy) ^ 2)
-        local r = math.max(0, d.r0 + dist - d.dist0)
+        -- Signed drag along the direction grabbed: outward grows without a
+        -- bound, inward (including past the joint) shrinks back to zero.
+        local delta = (x - d.jx) * d.dirx + (y - d.jy) * d.diry - d.proj0
+        local r = math.max(0, d.r0 + delta)
         if st.snap then r = math.floor(r * 2 + 0.5) / 2 end
         rig:setRadius(b, d.part, r)
         d.moved = true
@@ -2909,6 +5421,28 @@ function M.open()
     if syncFrame then syncFrame() end
     save()
     repaint()
+  end
+
+  -- PB-070: floating "PixRig Import" window (3D animation from GLB).
+  local function openImport()
+    if st.importWin then status("The Import window is already open."); return end
+    local ok, err = xpcall(function()
+      st.importWin = ImportUI.open{
+        rig = rig, sprite = sprite, pushUndo = pushUndo, status = status,
+        onImported = function() st.frame = 1; afterEdit() end,
+        onclose = function() st.importWin = nil end,
+      }
+    end, debug.traceback or tostring)
+    if not ok then
+      st.importWin = nil
+      local lines = {}
+      for l in tostring(err):gmatch("[^\r\n]+") do
+        lines[#lines + 1] = l
+        if #lines >= 14 then break end
+      end
+      print(tostring(err))
+      app.alert{ title = "PixelBone error", text = lines }
+    end
   end
 
   local function doUndo()
@@ -3088,6 +5622,19 @@ function M.open()
       st.curIk = ik.id
       if (ik.chain or 2) ~= 2 then
         status("Flip bend only applies to chains of two bones.")
+        return
+      end
+      if st.mode == "pose" and not st.playing and curAnim() then
+        -- Animate: the flip is a key at this frame (holds until the next key)
+        local a = curAnim()
+        local snap = rig:snapshot()
+        local nb = -rig:ikBendAt(a, ik, st.frame)
+        rig:setIKBendKey(a, ik, st.frame, nb)
+        local tk = rig.mirror.enabled and rig:twinIK(ik) or nil
+        if tk then rig:setIKBendKey(a, tk, st.frame, -nb) end
+        pushUndo(snap)
+        afterEdit()
+        status("Bend key at frame " .. st.frame .. " (holds until the next key).")
         return
       end
       ikChange({ bend = -(ik.bend or 1) })
@@ -3448,7 +5995,7 @@ function M.open()
     local width=LEFT_W-22
     rect(ctx,0,0,LEFT_W,UI_H,UI.sidebar)
     txt(ctx,"PIXELBONE",10,6,UI.accent)
-    txt(ctx,"v0.8.2",LEFT_W-61,6,UI.quiet)
+    txt(ctx,"v0.9.9",LEFT_W-61,6,UI.quiet)
     local xx,yy=10,27
     for i,name in ipairs(TABS) do
       local tw=math.max(37,math.min(88,math.floor(#name*7.8)+15))
@@ -3681,7 +6228,7 @@ function M.open()
       section("Paint Sheet")
       label("Edit pixels once; animate every frame.")
       local previewY=y
-      local previewH=math.min(185,math.max(82,math.floor(width*0.68)))
+      local previewH=math.min(110,math.max(70,math.floor(width*0.40)))
       rect(ctx,x,previewY,width,previewH,UI.panel)
       local cell=12
       for py=0,math.floor(previewH/cell) do
@@ -3707,6 +6254,49 @@ function M.open()
         status(found and "Artwork binding and preview refreshed." or "No bound artwork pixels found.")
         repaint()
       end)
+      do
+        local on=rig.bindPlus and rig.bindPlus.enabled~=false
+        local locked=rig.bindPlus and rig.bindPlus.lock
+        pair("Binding+ "..(on and "ON" or "OFF"),function()
+          if rig.bindPlus then rig.bindPlus.enabled = not (rig.bindPlus.enabled~=false)
+          else rig.bindPlus={enabled=true,smooth=true,region=16} end
+          rig:touch(); save(true)
+          local found=refreshArt()
+          status("Binding+ "..((rig.bindPlus.enabled~=false) and "ON" or "OFF")..(found and "; artwork rebound." or "."))
+          repaint()
+        end,locked and "Unlock geom." or "Lock geom.",function()
+          if not rig.bindPlus then rig.bindPlus={enabled=true,smooth=true,region=16} end
+          if rig.bindPlus.lock then rig.bindPlus.lock=nil
+          else rig.bindPlus.lock=require("pixrig.bind_ext").lockGeometry(rig) end
+          rig:touch(); save(true)
+          local found=refreshArt()
+          status(rig.bindPlus.lock and "Binding geometry locked (Rest edits no longer re-assign pixels)." or "Binding geometry unlocked.")
+          repaint()
+        end)
+      end
+      do
+        local bp=rig.bindPlus
+        local gaps=bp and bp.enabled~=false and bp.heal~=false and (tonumber(bp.bridge) or 2)>0
+        pair("Gap fill "..(gaps and "ON" or "OFF"),function()
+          if not rig.bindPlus then rig.bindPlus={enabled=true,smooth=true,region=16} end
+          local o=rig.bindPlus
+          if gaps then o.heal=false; o.bridge=0 else o.enabled=true; o.heal=true; o.bridge=2 end
+          rig:touch(); save(true)
+          refreshArt()
+          status("Gap fill "..((o.heal~=false and (tonumber(o.bridge) or 2)>0) and "ON (needs Binding+)" or "OFF")..".")
+          repaint()
+        end,"Bridge "..(tonumber(rig.bindPlus and rig.bindPlus.bridge) or 2).." px",function()
+          if not rig.bindPlus then rig.bindPlus={enabled=true,smooth=true,region=16} end
+          local o=rig.bindPlus
+          local cur=tonumber(o.bridge) or 2
+          o.bridge=(cur>=4) and 1 or (cur+1)
+          o.heal=o.heal~=false
+          rig:touch(); save(true)
+          refreshArt()
+          status("Joint bridge width: "..o.bridge.." px (parent/child bones only).")
+          repaint()
+        end)
+      end
       btn("Generate new Paint Sheet",createPaint)
       btn("New layer for selected bone...",function()
         local b=rig:get(st.sel)
@@ -3739,6 +6329,7 @@ function M.open()
       end)
       section("Animation clip")
       label("Active: "..curAnim().name)
+      btn("Import 3D animation (GLB)...",openImport)
       pair("< Animation",function() switchAnim(-1) end,
         "Animation >",function() switchAnim(1) end)
       pair("New animation",function()
@@ -3819,7 +6410,9 @@ function M.open()
       local track=bottom-top
       local thumb=math.max(18,math.floor(track*st.panelVisible/st.panelTotal))
       local pos=math.floor((track-thumb)*(scroll/math.max(1,overflow)))
-      rect(ctx,LEFT_W-6,top+pos,3,thumb,UI.accent)
+      rect(ctx,LEFT_W-8,top,5,track,UI.panel)
+      rect(ctx,LEFT_W-8,top+pos,5,thumb,UI.accent)
+      if scroll==0 then txt(ctx,"wheel = scroll",LEFT_W-96,bottom-16,UI.quiet) end
     end
     rect(ctx,LEFT_W,0,1,FOOT_Y,UI.border)
   end
@@ -4029,9 +6622,10 @@ function M.open()
   end
 
   dlg=Dialog{
-    title="PixelBone v0.8.2",
+    title="PixelBone v0.9.9",
     onclose=function()
       if stopPlay then stopPlay() end
+      if st.importWin then local w=st.importWin; st.importWin=nil; pcall(function() w.close() end) end
       save(true)
       if st.listener then pcall(function() sprite.events:off(st.listener) end) end
       if st.siteListener then pcall(function() app.events:off(st.siteListener) end) end
@@ -4085,7 +6679,7 @@ end
 
 function init(plugin)
   plugin:newCommand{
-    id="PixelBoneOpen", title="PixelBone 0.8.2...", group="file_scripts",
+    id="PixelBoneOpen", title="PixelBone 0.9.9...", group="file_scripts",
     onenabled=function() return app.sprite ~= nil end,
     onclick=function() runWindow("pixrig.ui") end,
   }

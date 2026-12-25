@@ -22,7 +22,7 @@ local HINTS = {
   edit   = "Edit: drag a tip to move it, drag a bone's body to move it with its children.",
   link   = "Link: drag from a bone onto another bone to make it the parent (release on the tip to connect).",
   delete = "Delete: click a bone to delete it (children are kept).",
-  radius = "Radius: drag a joint outward or inward to change the skin thickness there.",
+  radius = "Radius: drag a joint or its ring outward to thicken the skin, inward (past the centre) to thin it.",
   pose   = "Rotate: drag a bone. Assemble = permanent setup; Animate = a key on this frame.",
   ik     = "IK: drag the ring on a hand or foot. With a controller (IK tab) this moves the controller; without one the limb is bent directly.",
   move   = "Move: drag a bone. Assemble changes the setup; Animate writes a frame key. Shift = whole character.",
@@ -716,15 +716,38 @@ function M.open()
       end
 
     elseif tool == "radius" then
-      if b and (part == "head" or part == "tail") then
-        st.sel = b.id
+      -- Grab either the joint itself or the edge of its current radius ring.
+      local bones = currentBones()
+      local best, bestPart, bestScore
+      for i = #bones, 1, -1 do
+        local cb = bones[i]
+        for _, p in ipairs({ "tail", "head" }) do
+          local jx, jy, cr = cb.bx, cb.by, cb.rb or 0
+          if p == "head" then jx, jy, cr = cb.ax, cb.ay, cb.ra or 0 end
+          local dist = math.sqrt((x - jx) ^ 2 + (y - jy) ^ 2)
+          local ring = math.abs(dist - cr)
+          local score
+          if dist <= tol then score = dist end
+          if ring <= tol and (not score or ring < score) then score = ring end
+          if score and (not bestScore or score < bestScore) then
+            best, bestPart, bestScore = cb, p, score
+          end
+        end
+      end
+      if best and bestPart then
+        st.sel = best.id
         syncSelection()
-        local jx, jy = b.ax, b.ay
-        local r0 = b.ra or 0
-        if part == "tail" then jx, jy, r0 = b.bx, b.by, (b.rb or 0) end
+        local rb = rig:get(best.id)
+        local jx, jy = best.ax, best.ay
+        local r0 = rb and rb.ra or 0
+        if bestPart == "tail" then jx, jy, r0 = best.bx, best.by, (rb and rb.rb or 0) end
+        local dx, dy = x - jx, y - jy
+        local dist0 = math.sqrt(dx * dx + dy * dy)
+        local dirx, diry = 1, 0
+        if dist0 > 1e-9 then dirx, diry = dx / dist0, dy / dist0 end
         st.drag = {
-          mode = "radius", boneId = b.id, part = part, r0 = r0,
-          dist0 = math.sqrt((x - jx) ^ 2 + (y - jy) ^ 2),
+          mode = "radius", boneId = best.id, part = bestPart, r0 = r0,
+          jx = jx, jy = jy, dirx = dirx, diry = diry, proj0 = dist0,
           snapshot = rig:snapshot(), moved = false,
         }
       end
@@ -772,10 +795,10 @@ function M.open()
       local b = rig:get(d.boneId)
       if b then
         local x, y = v:toRig(ev.x, ev.y)
-        local jx, jy = b.ax, b.ay
-        if d.part == "tail" then jx, jy = b.bx, b.by end
-        local dist = math.sqrt((x - jx) ^ 2 + (y - jy) ^ 2)
-        local r = math.max(0, d.r0 + dist - d.dist0)
+        -- Signed drag along the direction grabbed: outward grows without a
+        -- bound, inward (including past the joint) shrinks back to zero.
+        local delta = (x - d.jx) * d.dirx + (y - d.jy) * d.diry - d.proj0
+        local r = math.max(0, d.r0 + delta)
         if st.snap then r = math.floor(r * 2 + 0.5) / 2 end
         rig:setRadius(b, d.part, r)
         d.moved = true
@@ -1488,7 +1511,7 @@ function M.open()
     local width=LEFT_W-22
     rect(ctx,0,0,LEFT_W,UI_H,UI.sidebar)
     txt(ctx,"PIXELBONE",10,6,UI.accent)
-    txt(ctx,"v0.9.8",LEFT_W-61,6,UI.quiet)
+    txt(ctx,"v0.9.9",LEFT_W-61,6,UI.quiet)
     local xx,yy=10,27
     for i,name in ipairs(TABS) do
       local tw=math.max(37,math.min(88,math.floor(#name*7.8)+15))
@@ -2115,7 +2138,7 @@ function M.open()
   end
 
   dlg=Dialog{
-    title="PixelBone v0.9.8",
+    title="PixelBone v0.9.9",
     onclose=function()
       if stopPlay then stopPlay() end
       if st.importWin then local w=st.importWin; st.importWin=nil; pcall(function() w.close() end) end
